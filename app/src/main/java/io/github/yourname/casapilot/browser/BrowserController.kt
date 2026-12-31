@@ -133,10 +133,37 @@ class BrowserController(private val activity: MainActivity) {
     private var pendingSession: CasaOsSession? = null
     private var sessionInjectedForLoad = false
     private var loadGeneration = 0
+    private var initialLoadDone = false
+    private var lastLayoutWidth = 0
+    private var lastLayoutHeight = 0
 
     init {
         configureWebView()
         ensureActiveServer()
+        // Do not load the URL before the WebView is attached and measured. CasaOS computes
+        // its --vh viewport unit from window.innerHeight once at mount; loading at 0x0
+        // freezes #app at 0 height and shows only the wallpaper.
+        webView.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            val width = right - left
+            val height = bottom - top
+            if (width <= 0 || height <= 0) return@addOnLayoutChangeListener
+            if (!initialLoadDone) {
+                lastLayoutWidth = width
+                lastLayoutHeight = height
+                performInitialLoadIfReady()
+            } else if (width != lastLayoutWidth || height != lastLayoutHeight) {
+                lastLayoutWidth = width
+                lastLayoutHeight = height
+                refreshViewportMetrics()
+            }
+        }
+        webView.post { performInitialLoadIfReady() }
+    }
+
+    private fun performInitialLoadIfReady() {
+        if (initialLoadDone) return
+        if (webView.width <= 0 || webView.height <= 0) return
+        initialLoadDone = true
         activeServer?.let { loadBaseUrl(it.url, 0) }
     }
 
@@ -516,6 +543,7 @@ class BrowserController(private val activity: MainActivity) {
         stage: Int = stageForUrl(url),
         autoLogin: Boolean = true
     ) {
+        initialLoadDone = true
         cancelBaseWatchdog()
         cancelAutoLogin()
         loadGeneration++
@@ -673,6 +701,11 @@ class BrowserController(private val activity: MainActivity) {
               try {
                 var body = document.body;
                 if (!body) return false;
+                var app = document.getElementById('app');
+                if (app) {
+                  var ar = app.getBoundingClientRect();
+                  if (ar.width < 10 || ar.height < 10) return false;
+                }
                 var text = (body.innerText || '').replace(/\s+/g, '');
                 if (text.length >= 2) return true;
                 var nodes = document.querySelectorAll('input, button, a[href], img, video, canvas');
@@ -873,6 +906,19 @@ class BrowserController(private val activity: MainActivity) {
         webView.evaluateJavascript(js, null)
     }
 
+    private fun refreshViewportMetrics() {
+        if (webView.url.isNullOrBlank() || showingErrorPage) return
+        val js = """
+            (function(){
+              try {
+                if (window.__casapilotSyncViewport) window.__casapilotSyncViewport();
+                window.dispatchEvent(new Event('resize'));
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js, null)
+    }
+
     private fun injectBootstrap() {
         val top = formatInset(insetTop)
         val bottom = formatInset(insetBottom)
@@ -889,27 +935,45 @@ class BrowserController(private val activity: MainActivity) {
                 root.style.setProperty('--sar', r);
               };
               window.__casapilotSetInsets('$top', '$bottom', '$left', '$right');
-              root.style.setProperty('--vh', window.innerHeight + 'px');
-              root.style.setProperty('--app-height', window.innerHeight + 'px');
+              // CasaOS derives #app height from --vh, which it computes only once on mount
+              // as 1% of window.innerHeight. If the page mounted before the WebView had a
+              // size, --vh is stuck at 0px and only the fixed wallpaper is visible.
+              window.__casapilotSyncViewport = function(){
+                var h = window.innerHeight || root.clientHeight || 0;
+                if (!h || h < 1) return;
+                var unit = (h * 0.01) + 'px';
+                root.style.setProperty('--casapilot-vh', unit);
+                root.style.setProperty('--app-height', h + 'px');
+                var app = document.getElementById('app');
+                if (app) app.style.setProperty('--vh', unit);
+              };
               if (!window.__casapilotResizeBound) {
                 window.__casapilotResizeBound = true;
                 window.addEventListener('resize', function(){
-                  root.style.setProperty('--vh', window.innerHeight + 'px');
-                  root.style.setProperty('--app-height', window.innerHeight + 'px');
+                  if (window.__casapilotSyncViewport) window.__casapilotSyncViewport();
                 }, {passive: true});
               }
               if (!document.getElementById('casapilot-style')) {
                 var style = document.createElement('style');
                 style.id = 'casapilot-style';
-                style.textContent = 'html,body{box-sizing:border-box;}';
+                style.textContent = 'html,body{box-sizing:border-box;}#app{--vh:var(--casapilot-vh,1vh) !important;}';
                 (document.head || root).appendChild(style);
               }
+              window.__casapilotSyncViewport();
+              try { window.dispatchEvent(new Event('resize')); } catch (e) {}
               if (!document.body) return;
               var bg = getComputedStyle(document.body).backgroundColor;
               if (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') {
                 bg = getComputedStyle(root).backgroundColor;
               }
               if (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') return;
+              var m = bg.match(/rgba?\(\s*(\d+)\s*[,\s]\s*(\d+)\s*[,\s]\s*(\d+)/);
+              if (m) {
+                var rr = parseInt(m[1], 10), gg = parseInt(m[2], 10), bb = parseInt(m[3], 10);
+                // CasaOS login has a default white body background behind a dark fixed
+                // wallpaper; propagating white would turn the system bar strips white.
+                if (rr >= 245 && gg >= 245 && bb >= 245) return;
+              }
               root.style.backgroundColor = bg;
               if (window.CasaPilot && window.CasaPilot.setBackgroundColor) {
                 window.CasaPilot.setBackgroundColor(bg);

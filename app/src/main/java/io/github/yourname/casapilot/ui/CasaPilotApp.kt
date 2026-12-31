@@ -1101,7 +1101,7 @@ private fun DrawerContent(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = stringResource(R.string.app_name) + " · v1.1.0",
+                    text = stringResource(R.string.app_name) + " · v1.1.1",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

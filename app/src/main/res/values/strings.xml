@@ -58,7 +58,7 @@
     <string name="hide_handle_desc">Hides and disables the edge handle and swipe strip. Long-press Back still opens the control center.</string>
     <string name="about_section">About</string>
     <string name="about_text">CasaPilot is an open-source, minimal CasaOS WebView shell.\nBuilt with Kotlin and Jetpack Compose Material 3.\nLicensed under the MIT License.</string>
-    <string name="open_source_license">Open source · MIT License · v1.1.0</string>
+    <string name="open_source_license">Open source · MIT License · v1.1.1</string>
     <string name="toast_cache_cleared">WebView cache cleared</string>
     <string name="toast_ua_desktop">Switched to desktop User-Agent</string>
     <string name="toast_ua_mobile">Switched to mobile User-Agent</string>
