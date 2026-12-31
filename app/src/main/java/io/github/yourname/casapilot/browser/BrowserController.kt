@@ -363,9 +363,14 @@ class BrowserController(private val activity: MainActivity) {
                 isLoading = false
                 currentUrl = view?.url ?: url
                 canGoBack = view?.canGoBack() == true
-                injectBootstrap()
-
+                // Only inject the CasaOS-specific layout patches on CasaOS's own pages.
+                // Third-party web apps opened from dashboard cards (e.g. Emby on :8096)
+                // are ordinary websites that rely on standard viewport sizing; forcing
+                // `html,body{height:auto!important}` there collapses <body> to 0px (all of
+                // its children are absolutely positioned) and clips their whole UI behind
+                // the fixed header — that was the black screen when opening Emby (v1.8.0).
                 if (isSameServerDocument(url)) {
+                    injectBootstrap()
                     val stage = pendingWatchdogStage
                     if (stage != null) {
                         pendingWatchdogStage = null
@@ -374,6 +379,18 @@ class BrowserController(private val activity: MainActivity) {
                         // Native login succeeded earlier and the page navigated by itself.
                         startBaseWatchdog(3)
                     }
+                } else if (url.startsWith("http://") || url.startsWith("https://")) {
+                    injectThirdPartyViewportFix()
+                }
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                if (showingErrorPage) return
+                if (url.isNullOrBlank() || url == "about:blank") return
+                // Fix third-party pages as early as possible so the broken initial paint
+                // (0-height containing block) is corrected before onPageFinished.
+                if ((url.startsWith("http://") || url.startsWith("https://")) && !isSameServerDocument(url)) {
+                    injectThirdPartyViewportFix()
                 }
             }
 
@@ -1266,7 +1283,75 @@ class BrowserController(private val activity: MainActivity) {
     fun goHome() {
         val url = activeServer?.url ?: return
         drawerOpen = false
-        loadBaseUrl(url, 0)
+        if (showingErrorPage) {
+            loadBaseUrl(url, 0)
+            return
+        }
+        val current = webView.url.orEmpty()
+        if (current.startsWith("http") && isSameServerDocument(current)) {
+            if (current.contains("#/")) {
+                // Already inside the living CasaOS single-page app: just route back to the
+                // home view. Reloading the dashboard here forced a whole native login again.
+                clearErrorState()
+                navigateHash("", 0)
+            } else {
+                // Same-server non-SPA document (raw file/API page): reload the dashboard
+                // without forcing the auto-login overlay.
+                loadBaseUrl(url, 0, autoLogin = false)
+            }
+            return
+        }
+        // Third-party app page (Emby, etc.) opened from a dashboard card: return to the
+        // CasaOS page that is still alive in WebView history instead of reloading the
+        // dashboard (a reload always re-ran the native auto-login, v1.8.0).
+        val list = try {
+            webView.copyBackForwardList()
+        } catch (_: Exception) {
+            null
+        }
+        var target = -1
+        if (list != null) {
+            for (i in list.currentIndex - 1 downTo 0) {
+                val candidate = list.getItemAtIndex(i)?.url.orEmpty()
+                if (candidate.isNotBlank() && isSameServerDocument(candidate) &&
+                    !candidate.contains("__casapilot_session__") &&
+                    !candidate.contains("#/launch")
+                ) {
+                    target = i
+                    break
+                }
+            }
+        }
+        if (list != null && target >= 0) {
+            cancelBaseWatchdog()
+            cancelAutoLogin()
+            pendingWatchdogStage = null
+            loginOverlayVisible = false
+            loginBusy = false
+            clearErrorState()
+            webView.goBackOrForward(target - list.currentIndex)
+            val generation = loadGeneration
+            mainHandler.postDelayed({
+                if (generation != loadGeneration || showingErrorPage) return@postDelayed
+                val now = webView.url.orEmpty()
+                if (isSameServerDocument(now)) {
+                    if (!now.endsWith("#/")) {
+                        webView.evaluateJavascript(
+                            "(function(){try{var h=window.location.hash;" +
+                                "if(h&&h.indexOf('#/login')!==0&&h.indexOf('#/welcome')!==0&&h!=='#/')" +
+                                "{window.location.hash='#/';}}catch(e){}})();",
+                            null
+                        )
+                    }
+                } else {
+                    loadBaseUrl(url, 0, autoLogin = false)
+                }
+            }, 700L)
+            return
+        }
+        // Nothing to go back to: reload the dashboard but keep the stored session, only
+        // falling back to the login card if the session really has expired.
+        loadBaseUrl(url, 0, autoLogin = false)
     }
 
     fun reload() {
@@ -1389,6 +1474,55 @@ class BrowserController(private val activity: MainActivity) {
                 if (window.__casapilotSyncViewport) window.__casapilotSyncViewport();
                 window.dispatchEvent(new Event('resize'));
               } catch (e) {}
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js, null)
+    }
+
+    /**
+     * Third-party web apps opened from dashboard cards (Emby on :8096, etc.).
+     *
+     * On this phone's WebView (vivo V2403A, Android 16, WebView 159) the initial containing
+     * block reports 0 height inside our WebView: `100vh`/`100dvh` resolve to 0px,
+     * `html{height:100%}` resolves to 0px and absolutely positioned children with
+     * `top:0;bottom:0` collapse to 0 height — while Chrome on the same phone is unaffected.
+     * CasaOS pages carry their own px-based layout overrides (see injectBootstrap); ordinary
+     * sites like Emby rely on standard viewport sizing, so recreate the missing containing
+     * block in pixels: root height = window.innerHeight and body as a positioned block at
+     * least one viewport tall. (Verified live on the phone: Emby's login page renders once
+     * these two styles are applied.)
+     */
+    private fun injectThirdPartyViewportFix() {
+        val js = """
+            (function(){
+              var root = document.documentElement;
+              if (!root) return;
+              function apply(){
+                try {
+                  var h = window.innerHeight || 0;
+                  if (h < 1) return;
+                  var body = document.body;
+                  if (!body) return;
+                  var px = h + 'px';
+                  if (root.style.getPropertyValue('height') !== px || root.style.getPropertyPriority('height') !== 'important') {
+                    root.style.setProperty('height', px, 'important');
+                  }
+                  if (getComputedStyle(body).position === 'static') {
+                    body.style.setProperty('position', 'relative');
+                  }
+                  if (body.style.getPropertyValue('min-height') !== px) {
+                    body.style.setProperty('min-height', px);
+                  }
+                } catch (e) {}
+              }
+              window.__casapilotViewportFix = apply;
+              apply();
+              if (!window.__casapilotViewportFixBound) {
+                window.__casapilotViewportFixBound = true;
+                window.addEventListener('resize', apply, {passive: true});
+                window.addEventListener('orientationchange', function(){ setTimeout(apply, 250); }, {passive: true});
+                window.__casapilotViewportFixTimer = setInterval(apply, 1000);
+              }
             })();
         """.trimIndent()
         webView.evaluateJavascript(js, null)
