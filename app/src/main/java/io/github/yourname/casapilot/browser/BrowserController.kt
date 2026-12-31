@@ -1427,8 +1427,15 @@ class BrowserController(private val activity: MainActivity) {
               // real pixel sizes every time Vue re-renders it. Pure CSS overrides were not
               // enough on the phone, so this also kills the top bar's fadeInDown intro
               // animation (with animation-fill-mode:both, a stalled animation clock leaves
-              // the white top bar at opacity 0 forever) and keeps the wallpaper layer below
-              // the dashboard.
+              // the white top bar at opacity 0 forever).
+              // Root cause found on the real device (vivo V2403A, Android 16, WebView 159):
+              // the initial containing block reports 0 height there, so `100vh`/`100dvh`
+              // and `height:100%` on html/body all resolve to 0px. Setting `html,body
+              // {height:100%; overflow:hidden}` therefore clipped the whole document to a
+              // 0px-tall viewport (only position:fixed layers escaped), which is why the
+              // phone showed nothing but the wallpaper from v1.1 to v1.4 and a blank
+              // white page in v1.5. Never constrain html/body height or overflow here —
+              // let them size to their content and keep every size in px below.
               window.__casapilotEnforceLayout = function(){
                 try {
                   var h = window.__casapilotSyncViewport();
@@ -1439,13 +1446,10 @@ class BrowserController(private val activity: MainActivity) {
                   if (window.scrollY || window.scrollX || root.scrollTop) {
                     window.scrollTo(0, 0);
                   }
-                  // The phone's WebView paints CasaOS's fixed wallpaper layer (#background)
-                  // ABOVE the dashboard even when .out-container has a higher z-index (the
-                  // centre hit-test lands on the wallpaper, and it is the only layer the
-                  // user ever sees; the login box, top bar and all app cards have been
-                  // hidden behind it since v1.1). Flatten the wallpaper onto #app itself
-                  // (a parent's own background always paints behind its children) and take
-                  // the separate wallpaper layer out of painting and hit-testing entirely.
+                  // Flatten the wallpaper onto #app itself (a parent's own background
+                  // always paints behind its children) and take the separate fixed
+                  // wallpaper layer out of painting and hit-testing entirely, so it can
+                  // never cover the dashboard regardless of how the WebView orders layers.
                   var bgEl = document.getElementById('background');
                   if (bgEl) {
                     try {
@@ -1564,7 +1568,7 @@ class BrowserController(private val activity: MainActivity) {
               if (!document.getElementById('casapilot-style')) {
                 var style = document.createElement('style');
                 style.id = 'casapilot-style';
-                style.textContent = 'html,body{box-sizing:border-box;height:100% !important;min-height:100% !important;margin:0 !important;padding:0 !important;overflow:hidden !important;}#app{--vh:var(--casapilot-vh,1vh) !important;height:var(--casapilot-app-height,100vh) !important;min-height:var(--casapilot-app-height,100vh) !important;width:100vw !important;position:relative !important;isolation:isolate !important;z-index:0 !important;background-size:cover !important;background-position:center center !important;background-repeat:no-repeat !important;}#app #background{display:none !important;}#app .out-container{position:relative !important;z-index:1 !important;}#app .out-container > .top-bar{animation:none !important;opacity:1 !important;transform:none !important;visibility:visible !important;}#app .out-container > .contents{height:calc(var(--casapilot-app-height,100vh) - 44px) !important;max-height:calc(var(--casapilot-app-height,100vh) - 44px) !important;opacity:1 !important;visibility:visible !important;}';
+                style.textContent = 'html,body{box-sizing:border-box;margin:0 !important;padding:0 !important;height:auto !important;min-height:0 !important;overflow:visible !important;}#app{--vh:var(--casapilot-vh,1vh) !important;height:var(--casapilot-app-height,100vh) !important;min-height:var(--casapilot-app-height,100vh) !important;width:100vw !important;position:relative !important;isolation:isolate !important;z-index:0 !important;background-size:cover !important;background-position:center center !important;background-repeat:no-repeat !important;}#app #background{display:none !important;}#app .out-container{position:relative !important;z-index:1 !important;}#app .out-container > .top-bar{animation:none !important;opacity:1 !important;transform:none !important;visibility:visible !important;}#app .out-container > .contents{height:calc(var(--casapilot-app-height,100vh) - 44px) !important;max-height:calc(var(--casapilot-app-height,100vh) - 44px) !important;opacity:1 !important;visibility:visible !important;}';
                 (document.head || root).appendChild(style);
               }
               window.__casapilotEnforceLayout();
@@ -1795,6 +1799,9 @@ class BrowserController(private val activity: MainActivity) {
                     g += ' cardVis=' + ((inView && ccs2.visibility !== 'hidden' && parseFloat(ccs2.opacity || '1') > 0.05) ? 1 : 0);
                   }
                   g += ' scroll=' + Math.round(window.scrollY || 0);
+                  try {
+                    g += ' html=' + Math.round(document.documentElement.getBoundingClientRect().height) + '/' + getComputedStyle(document.documentElement).overflowY + '/' + document.documentElement.clientHeight;
+                  } catch (_) {}
                   g += ' css=' + (document.getElementById('casapilot-style') ? 1 : 0);
                   g += ' fix=' + (window.__casapilotEnforceCount || 0);
                   geoText = g;
