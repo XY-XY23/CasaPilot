@@ -1206,9 +1206,9 @@ private fun EdgeHandle(controller: BrowserController) {
 
     val targetAlpha = when {
         controller.drawerOpen -> 0.12f
-        interacting -> 0.80f
-        idle -> 0.18f
-        else -> 0.55f
+        interacting -> 0.95f
+        idle -> 0.55f
+        else -> 0.80f
     }
     val capsuleAlpha by animateFloatAsState(
         targetValue = targetAlpha,
@@ -1228,7 +1228,7 @@ private fun EdgeHandle(controller: BrowserController) {
             .fillMaxSize()
             .then(insetModifier)
     ) {
-        val handleHeight = 68.dp
+        val handleHeight = 76.dp
         val maxY = (maxHeight - handleHeight).coerceAtLeast(0.dp)
         val handleY = maxY * controller.handleFraction
         val onRight = controller.handleOnRight
@@ -1237,7 +1237,7 @@ private fun EdgeHandle(controller: BrowserController) {
             modifier = Modifier
                 .align(if (onRight) Alignment.TopEnd else Alignment.TopStart)
                 .offset(y = handleY)
-                .width(28.dp)
+                .width(34.dp)
                 .height(handleHeight)
                 .pointerInput(Unit) {
                     detectTapGestures(onTap = { controller.drawerOpen = true })
@@ -1267,8 +1267,8 @@ private fun EdgeHandle(controller: BrowserController) {
         ) {
             Box(
                 modifier = Modifier
-                    .width(15.dp)
-                    .height(58.dp)
+                    .width(18.dp)
+                    .height(64.dp)
                     .alpha(capsuleAlpha)
                     .clip(RoundedCornerShape(50))
                     .background(

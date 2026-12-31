@@ -7,7 +7,6 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -37,7 +36,6 @@ class MainActivity : ComponentActivity() {
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var savedOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     private var lastBackPress = 0L
-    private var backLongPressTriggered = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -124,37 +122,24 @@ class MainActivity : ComponentActivity() {
                     browser.drawerOpen = false
                     return
                 }
-                if (browser.goBack()) return
-
                 val now = SystemClock.uptimeMillis()
-                if (now - lastBackPress <= 2000L) {
-                    finish()
+                if (now - lastBackPress <= DOUBLE_BACK_WINDOW_MS) {
+                    // Two consecutive Back presses — or two quick side-swipe Back gestures on
+                    // gesture navigation, where long-press Back does not exist — open the
+                    // control console instead of navigating away / exiting.
+                    lastBackPress = 0L
+                    browser.drawerOpen = true
                     return
                 }
                 lastBackPress = now
+                if (browser.goBack()) return
                 Toast.makeText(
                     this@MainActivity,
-                    R.string.back_again_to_exit,
+                    R.string.back_again_for_console,
                     Toast.LENGTH_SHORT
                 ).show()
             }
         })
-    }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                if (fullscreenContainer == null && event.repeatCount >= 4) {
-                    backLongPressTriggered = true
-                    browser.drawerOpen = true
-                    return true
-                }
-            } else if (event.action == KeyEvent.ACTION_UP && backLongPressTriggered) {
-                backLongPressTriggered = false
-                return true
-            }
-        }
-        return super.dispatchKeyEvent(event)
     }
 
     fun applyImmersiveMode(enabled: Boolean) {
@@ -294,6 +279,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val EDGE_GESTURE_EXCLUSION_WIDTH_DP = 24f
+        private const val DOUBLE_BACK_WINDOW_MS = 800L
     }
 }
 
