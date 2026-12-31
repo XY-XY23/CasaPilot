@@ -7,9 +7,14 @@ data class ServerConfig(
     val name: String,
     val url: String,
     val note: String = "",
+    val username: String = "",
+    val password: String = "",
     val isDefault: Boolean = false,
     val lastUsedAt: Long = 0L
-)
+) {
+    val hasCredentials: Boolean
+        get() = username.isNotBlank() && password.isNotEmpty()
+}
 
 fun normalizeServerUrl(raw: String): String? {
     var value = raw.trim()

@@ -17,7 +17,8 @@ CasaPilot is a minimal, open-source Android WebView shell for **CasaOS** on your
 - Material 3 side control center: server status & latency, quick actions, server list, server editor, about.
 - Onboarding flow instead of system dialogs; out-lined Material 3 server form with connection test and address hints.
 - Multiple server profiles: switch, edit, delete, test connection, set default.
-- Built-in localized error page with retry / server switch actions — never a blank white screen.
+- Optional native CasaOS auto sign-in: username and password are entered with the server profile, exchanged via `/v1/users/login`, and injected into WebView localStorage (`access_token`, `refresh_token`, `expires_at`, `user`, `version`). 2FA accounts fall back to the login page.
+- Native Compose error overlay with retry / open init page / edit server actions — never a blank white screen.
 - Proper `onShowCustomView` / `onHideCustomView` implementation for HTML5 video fullscreen, orientation and system bar restore.
 - CasaOS dashboard `target="_blank"` / `window.open` app launches are loaded in the main WebView (Emby etc. open inside the app and Back returns to CasaOS).
 - File upload (`onShowFileChooser`), downloads via `DownloadManager`, cookies, DOM storage, mixed content, cleartext LAN HTTP.
@@ -29,7 +30,7 @@ CasaPilot is a minimal, open-source Android WebView shell for **CasaOS** on your
 ### Download from GitHub Actions
 
 1. Push the repository or run the **Android Release Build** workflow manually.
-2. Open the run summary and download `casapilot-debug-apk` or `casapilot-release-apk` artifact.
+2. Open the run summary and download the `casapilot-debug-apk` artifact. It is debug-signed and can be installed directly (the workflow no longer uploads an unsigned release APK).
 3. Install the APK on an Android 10+ device (allow installing unknown apps if prompted).
 
 ### Build locally
@@ -46,9 +47,11 @@ Or open the project in Android Studio and run the `app` configuration.
 ## Usage
 
 - First launch: fill in your CasaOS address (for example `http://192.168.1.10:80`). `http://` is added automatically and trailing slashes are removed.
+- Optional automatic sign-in: fill in the CasaOS username and password in the same server form. On save CasaPilot calls `/v1/users/login` natively, writes the token into WebView localStorage, and enters the dashboard. Accounts with 2FA stop on the login page for the verification code.
 - Normal browsing hides every overlay control. Tap or drag the narrow capsule at the screen edge to open the control center.
 - Long-press the system Back key as a fallback to open the control center.
 - In the control center you can go back to the CasaOS home page, reload, toggle immersive mode, clear WebView cache, switch mobile/desktop User-Agent, manage servers and change the edge handle side.
+- Errors are shown as a native Compose overlay (never a blank WebView page) with Retry / Open init page / Edit server.
 
 ## Disclaimer
 

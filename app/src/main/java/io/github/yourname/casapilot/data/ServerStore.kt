@@ -24,6 +24,8 @@ class ServerStore(context: Context) {
                             name = item.optString("name").ifBlank { defaultServerName(url) },
                             url = url,
                             note = item.optString("note"),
+                            username = item.optString("username"),
+                            password = item.optString("password"),
                             isDefault = item.optBoolean("isDefault", false),
                             lastUsedAt = item.optLong("lastUsedAt", 0L)
                         )
@@ -44,6 +46,8 @@ class ServerStore(context: Context) {
                     .put("name", server.name)
                     .put("url", server.url)
                     .put("note", server.note)
+                    .put("username", server.username)
+                    .put("password", server.password)
                     .put("isDefault", server.isDefault)
                     .put("lastUsedAt", server.lastUsedAt)
             )

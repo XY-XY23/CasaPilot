@@ -61,10 +61,14 @@ import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -113,6 +117,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -120,6 +126,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.yourname.casapilot.R
 import io.github.yourname.casapilot.browser.BrowserController
+import io.github.yourname.casapilot.browser.PageError
 import io.github.yourname.casapilot.data.ProbeResult
 import io.github.yourname.casapilot.data.ServerConfig
 import io.github.yourname.casapilot.data.normalizeServerUrl
@@ -159,7 +166,18 @@ fun CasaPilotApp(controller: BrowserController) {
         if (controller.servers.isEmpty()) {
             OnboardingScreen(controller = controller)
         } else {
-            if (!controller.handleHidden) {
+            controller.pageError?.let { error ->
+                ErrorOverlay(
+                    error = error,
+                    onRetry = { controller.retry() },
+                    onInit = { controller.openInitializationPage() },
+                    onModifyServer = {
+                        editingServer = controller.activeServer
+                        showEditor = editingServer != null
+                    }
+                )
+            }
+            if (controller.pageError == null && !controller.handleHidden) {
                 if (!controller.drawerOpen) {
                     EdgeSwipeCatcher(controller = controller)
                 }
@@ -213,6 +231,130 @@ fun CasaPilotApp(controller: BrowserController) {
             shape = RoundedCornerShape(24.dp),
             containerColor = MaterialTheme.colorScheme.surface
         )
+    }
+}
+
+@Composable
+private fun ErrorOverlay(
+    error: PageError,
+    onRetry: () -> Unit,
+    onInit: () -> Unit,
+    onModifyServer: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF080B12))
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 22.dp, vertical = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 440.dp),
+            shape = RoundedCornerShape(26.dp),
+            color = Color(0xFF111A2C),
+            border = BorderStroke(1.dp, Color(0xFF24314A))
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(66.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color(0xFF17223A)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = null,
+                        tint = Color(0xFF7DD3FC),
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = error.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFEAF3FF),
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = error.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFF9FB0CC),
+                    textAlign = TextAlign.Center,
+                    lineHeight = 21.sp
+                )
+                if (error.detail.isNotBlank()) {
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF0A1020),
+                        border = BorderStroke(1.dp, Color(0xFF1E2A40))
+                    ) {
+                        Text(
+                            text = error.detail,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF7DD3FC),
+                            textAlign = TextAlign.Center,
+                            maxLines = 5,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.height(20.dp))
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(15.dp)
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.error_retry), fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onInit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(15.dp)
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.error_init))
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onModifyServer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp),
+                    shape = RoundedCornerShape(15.dp)
+                ) {
+                    Icon(Icons.Outlined.Dns, contentDescription = null, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.error_servers))
+                }
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    text = stringResource(R.string.error_tip),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF64748B),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
     }
 }
 
@@ -364,8 +506,12 @@ private fun ServerFormContent(
     val scope = rememberCoroutineScope()
     var name by remember(existing?.id) { mutableStateOf(existing?.name ?: "") }
     var address by remember(existing?.id) { mutableStateOf(existing?.url ?: "") }
+    var username by remember(existing?.id) { mutableStateOf(existing?.username ?: "") }
+    var password by remember(existing?.id) { mutableStateOf(existing?.password ?: "") }
+    var showPassword by remember(existing?.id) { mutableStateOf(false) }
     var note by remember(existing?.id) { mutableStateOf(existing?.note ?: "") }
     var addressError by remember(existing?.id) { mutableStateOf<String?>(null) }
+    var credentialsError by remember(existing?.id) { mutableStateOf<String?>(null) }
     var testing by remember(existing?.id) { mutableStateOf(false) }
     var probe by remember(existing?.id) { mutableStateOf<ProbeResult?>(null) }
 
@@ -448,6 +594,67 @@ private fun ServerFormContent(
     }
     Spacer(Modifier.height(12.dp))
     OutlinedTextField(
+        value = username,
+        onValueChange = {
+            username = it
+            credentialsError = null
+        },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(stringResource(R.string.server_username_label)) },
+        placeholder = { Text(stringResource(R.string.server_username_placeholder)) },
+        leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
+        singleLine = true,
+        isError = credentialsError != null,
+        shape = RoundedCornerShape(16.dp),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Text,
+            imeAction = ImeAction.Next
+        )
+    )
+    Spacer(Modifier.height(12.dp))
+    OutlinedTextField(
+        value = password,
+        onValueChange = {
+            password = it
+            credentialsError = null
+        },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(stringResource(R.string.server_password_label)) },
+        placeholder = { Text(stringResource(R.string.server_password_placeholder)) },
+        leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+        trailingIcon = {
+            IconButton(onClick = { showPassword = !showPassword }) {
+                Icon(
+                    imageVector = if (showPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = stringResource(
+                        if (showPassword) R.string.hide_password else R.string.show_password
+                    )
+                )
+            }
+        },
+        visualTransformation = if (showPassword) {
+            VisualTransformation.None
+        } else {
+            PasswordVisualTransformation()
+        },
+        singleLine = true,
+        isError = credentialsError != null,
+        shape = RoundedCornerShape(16.dp),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Password,
+            imeAction = ImeAction.Done
+        ),
+        supportingText = {
+            val err = credentialsError
+            if (err != null) {
+                Text(err)
+            } else {
+                Text(stringResource(R.string.auto_login_helper))
+            }
+        }
+    )
+    Spacer(Modifier.height(12.dp))
+    OutlinedTextField(
         value = note,
         onValueChange = { note = it },
         modifier = Modifier.fillMaxWidth(),
@@ -524,12 +731,34 @@ private fun ServerFormContent(
     Button(
         onClick = {
             val normalized = normalizeServerUrl(address)
-            if (normalized == null) {
-                addressError = context.getString(R.string.error_invalid_address)
+            val trimmedUsername = username.trim()
+            val incompleteCredentials = (trimmedUsername.isNotBlank() && password.isEmpty()) ||
+                (trimmedUsername.isEmpty() && password.isNotEmpty())
+            addressError = if (normalized == null) {
+                context.getString(R.string.error_invalid_address)
             } else {
-                addressError = null
-                controller.saveServer(existing?.id, name, normalized, note)
-                Toast.makeText(context, R.string.toast_server_saved, Toast.LENGTH_SHORT).show()
+                null
+            }
+            credentialsError = if (incompleteCredentials) {
+                context.getString(R.string.error_credentials_incomplete)
+            } else {
+                null
+            }
+            if (normalized != null && !incompleteCredentials) {
+                controller.saveServer(
+                    existing?.id,
+                    name,
+                    normalized,
+                    note,
+                    trimmedUsername,
+                    password
+                )
+                val toastRes = if (trimmedUsername.isNotBlank() && password.isNotEmpty()) {
+                    R.string.toast_server_saved_auto_login
+                } else {
+                    R.string.toast_server_saved
+                }
+                Toast.makeText(context, toastRes, Toast.LENGTH_SHORT).show()
                 onSaved()
             }
         },
@@ -872,7 +1101,7 @@ private fun DrawerContent(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = stringResource(R.string.app_name) + " · v1.0.0",
+                    text = stringResource(R.string.app_name) + " · v1.1.0",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1288,6 +1517,16 @@ private fun ServerCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (server.username.isNotBlank()) {
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = stringResource(R.string.server_auto_login_user, server.username),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (server.note.isNotBlank()) {
                 Spacer(Modifier.height(3.dp))
                 Text(

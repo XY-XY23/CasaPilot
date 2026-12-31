@@ -12,7 +12,6 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
-import android.text.TextUtils
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
@@ -27,18 +26,34 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import io.github.yourname.casapilot.MainActivity
 import io.github.yourname.casapilot.R
+import io.github.yourname.casapilot.data.CasaOsAuth
+import io.github.yourname.casapilot.data.CasaOsSession
+import io.github.yourname.casapilot.data.LoginOutcome
 import io.github.yourname.casapilot.data.ServerConfig
 import io.github.yourname.casapilot.data.ServerStore
 import io.github.yourname.casapilot.data.defaultServerName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
-import kotlin.math.roundToInt
+
+data class PageError(
+    val title: String,
+    val message: String,
+    val detail: String
+)
 
 class BrowserController(private val activity: MainActivity) {
 
@@ -87,6 +102,9 @@ class BrowserController(private val activity: MainActivity) {
     var showingErrorPage by mutableStateOf(false)
         private set
 
+    var pageError by mutableStateOf<PageError?>(null)
+        private set
+
     var onShowCustomView: ((View, WebChromeClient.CustomViewCallback) -> Unit)? = null
     var onHideCustomView: (() -> Unit)? = null
 
@@ -109,6 +127,12 @@ class BrowserController(private val activity: MainActivity) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var baseWatchdog: Runnable? = null
     private var baseWatchdogToken = 0
+
+    private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var autoLoginJob: Job? = null
+    private var pendingSession: CasaOsSession? = null
+    private var sessionInjectedForLoad = false
+    private var loadGeneration = 0
 
     init {
         configureWebView()
@@ -136,7 +160,7 @@ class BrowserController(private val activity: MainActivity) {
             cacheMode = WebSettings.LOAD_NO_CACHE
         }
         val baseUa = webView.settings.userAgentString ?: "Mozilla/5.0 (Linux; Android)"
-        mobileUserAgent = "$baseUa CasaPilot/1.0"
+        mobileUserAgent = "$baseUa CasaPilot/1.1"
         webView.settings.userAgentString = mobileUserAgent
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
@@ -153,12 +177,15 @@ class BrowserController(private val activity: MainActivity) {
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                if (url.isNullOrBlank() || url.startsWith(ERROR_BASE_URL)) return
+                if (showingErrorPage) return
+                if (url.isNullOrBlank()) return
                 val base = activeServer?.url
-                if (baseWatchdog != null && base != null && (url.startsWith("http://") || url.startsWith("https://")) && !isSameServerDocument(url)) {
+                if (baseWatchdog != null && base != null &&
+                    (url.startsWith("http://") || url.startsWith("https://")) &&
+                    !isSameServerDocument(url)
+                ) {
                     cancelBaseWatchdog()
                 }
-                showingErrorPage = false
                 failedUrl = null
                 isLoading = true
                 currentUrl = url
@@ -166,15 +193,22 @@ class BrowserController(private val activity: MainActivity) {
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
-                if (url.isNullOrBlank() || url.startsWith(ERROR_BASE_URL)) return
+                if (showingErrorPage) return
+                if (url.isNullOrBlank()) return
                 isLoading = false
                 currentUrl = view?.url ?: url
                 canGoBack = view?.canGoBack() == true
+                val session = pendingSession
+                if (session != null && !sessionInjectedForLoad && isSameServerDocument(url)) {
+                    injectSession(session)
+                    return
+                }
                 injectBootstrap()
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                if (url.isNullOrBlank() || url.startsWith(ERROR_BASE_URL)) return
+                if (showingErrorPage) return
+                if (url.isNullOrBlank()) return
                 currentUrl = url
                 canGoBack = view?.canGoBack() == true
             }
@@ -185,7 +219,6 @@ class BrowserController(private val activity: MainActivity) {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame != true) return
-                if (request.url?.toString()?.startsWith(ERROR_BASE_URL) == true) return
                 failedUrl = request.url?.toString() ?: activeServer?.url
                 val detail = "${error?.description ?: "Load error"} (${error?.errorCode ?: -1})"
                 showErrorPage(
@@ -202,7 +235,6 @@ class BrowserController(private val activity: MainActivity) {
             ) {
                 if (request?.isForMainFrame != true) return
                 val url = request.url?.toString().orEmpty()
-                if (url.startsWith(ERROR_BASE_URL)) return
                 val code = errorResponse?.statusCode ?: 0
                 if (code < 400) return
                 failedUrl = url
@@ -465,6 +497,7 @@ class BrowserController(private val activity: MainActivity) {
 
     private fun loadUrlInternal(url: String) {
         showingErrorPage = false
+        pageError = null
         failedUrl = null
         webView.loadUrl(url)
     }
@@ -478,23 +511,128 @@ class BrowserController(private val activity: MainActivity) {
         }
     }
 
-    private fun loadBaseUrl(url: String, stage: Int = stageForUrl(url)) {
+    private fun loadBaseUrl(
+        url: String,
+        stage: Int = stageForUrl(url),
+        autoLogin: Boolean = true
+    ) {
         cancelBaseWatchdog()
+        cancelAutoLogin()
+        loadGeneration++
+        pendingSession = null
+        sessionInjectedForLoad = false
         loadUrlInternal(url)
         startBaseWatchdog(stage)
+        val server = activeServer
+        if (autoLogin && server != null && server.hasCredentials) {
+            startAutoLogin(server, loadGeneration)
+        }
+    }
+
+    private fun startAutoLogin(server: ServerConfig, generation: Int) {
+        autoLoginJob?.cancel()
+        autoLoginJob = controllerScope.launch {
+            val outcome = CasaOsAuth.login(server.url, server.username, server.password)
+            if (generation != loadGeneration) return@launch
+            when (outcome) {
+                is LoginOutcome.Success -> {
+                    pendingSession = outcome.session
+                    sessionInjectedForLoad = false
+                    cancelBaseWatchdog()
+                    startBaseWatchdog(3)
+                    val current = webView.url.orEmpty()
+                    if (!isLoading && isSameServerDocument(current)) {
+                        injectSession(outcome.session)
+                    }
+                }
+                is LoginOutcome.TwoFactorRequired -> {
+                    pendingSession = null
+                    sessionInjectedForLoad = false
+                    val base = server.url.trimEnd('/')
+                    loadUrlInternal("$base/#/login")
+                    startBaseWatchdog(2)
+                    Toast.makeText(
+                        activity,
+                        activity.getString(R.string.toast_two_factor_required),
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                is LoginOutcome.Failure -> {
+                    pendingSession = null
+                    failedUrl = server.url
+                    showErrorPage(
+                        activity.getString(R.string.error_login_title),
+                        outcome.message,
+                        outcome.detail
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cancelAutoLogin() {
+        autoLoginJob?.cancel()
+        autoLoginJob = null
+    }
+
+    private fun injectSession(session: CasaOsSession) {
+        if (sessionInjectedForLoad) return
+        sessionInjectedForLoad = true
+        pendingSession = null
+        val base = activeServer?.url ?: return
+        val cookieManager = CookieManager.getInstance()
+        session.cookies.forEach { cookie ->
+            runCatching { cookieManager.setCookie(base, cookie) }
+        }
+        runCatching { cookieManager.flush() }
+        val version = session.version.ifBlank { "0.0.0" }
+        val js = """
+            (function(){
+              try {
+                localStorage.setItem('access_token', ${JSONObject.quote(session.accessToken)});
+                localStorage.setItem('refresh_token', ${JSONObject.quote(session.refreshToken)});
+                localStorage.setItem('expires_at', ${JSONObject.quote(session.expiresAt)});
+                localStorage.setItem('user', ${JSONObject.quote(session.userJson)});
+                localStorage.setItem('version', ${JSONObject.quote(version)});
+                if (window.location.hash !== '#/') {
+                  window.location.hash = '#/';
+                }
+                return 'ok';
+              } catch (e) {
+                return 'err:' + e;
+              }
+            })();
+        """.trimIndent()
+        val generation = loadGeneration
+        webView.evaluateJavascript(js) {
+            mainHandler.postDelayed({
+                if (generation != loadGeneration || showingErrorPage) return@postDelayed
+                webView.reload()
+            }, 220L)
+        }
     }
 
     private fun startBaseWatchdog(stage: Int) {
         cancelBaseWatchdog()
         val base = activeServer?.url?.trimEnd('/') ?: return
         val token = baseWatchdogToken
+        val generation = loadGeneration
         val runnable = Runnable {
-            if (token != baseWatchdogToken) return@Runnable
+            if (token != baseWatchdogToken || generation != loadGeneration) return@Runnable
+            if (showingErrorPage) return@Runnable
+            if (autoLoginJob?.isActive == true) {
+                startBaseWatchdog(stage)
+                return@Runnable
+            }
             val current = webView.url.orEmpty()
             if (!current.startsWith("http://") && !current.startsWith("https://")) return@Runnable
             if (!isSameServerDocument(current)) return@Runnable
+            if (stage == 3 && pendingSession != null && !sessionInjectedForLoad) {
+                startBaseWatchdog(3)
+                return@Runnable
+            }
             checkPageHasContent { hasContent ->
-                if (token != baseWatchdogToken) return@checkPageHasContent
+                if (token != baseWatchdogToken || generation != loadGeneration) return@checkPageHasContent
                 if (hasContent) {
                     baseWatchdog = null
                     return@checkPageHasContent
@@ -509,7 +647,7 @@ class BrowserController(private val activity: MainActivity) {
                         startBaseWatchdog(2)
                     }
                     else -> {
-                        failedUrl = base
+                        failedUrl = current.ifBlank { base }
                         showErrorPage(
                             activity.getString(R.string.error_blank_title),
                             activity.getString(R.string.error_blank_message),
@@ -537,7 +675,11 @@ class BrowserController(private val activity: MainActivity) {
                 if (!body) return false;
                 var text = (body.innerText || '').replace(/\s+/g, '');
                 if (text.length >= 2) return true;
-                if (document.querySelector('input, button, a[href], img, video, canvas')) return true;
+                var nodes = document.querySelectorAll('input, button, a[href], img, video, canvas');
+                for (var i = 0; i < nodes.length; i++) {
+                  var r = nodes[i].getBoundingClientRect();
+                  if (r.width > 1 && r.height > 1) return true;
+                }
                 return false;
               } catch (e) {
                 return true;
@@ -553,10 +695,17 @@ class BrowserController(private val activity: MainActivity) {
     fun openInitializationPage() {
         val base = activeServer?.url?.trimEnd('/') ?: return
         drawerOpen = false
-        loadBaseUrl("$base/#/welcome", 1)
+        loadBaseUrl("$base/#/welcome", 1, autoLogin = false)
     }
 
-    fun saveServer(id: String?, rawName: String, normalizedUrl: String, note: String): ServerConfig {
+    fun saveServer(
+        id: String?,
+        rawName: String,
+        normalizedUrl: String,
+        note: String,
+        username: String = "",
+        password: String = ""
+    ): ServerConfig {
         val candidateId = id ?: UUID.randomUUID().toString()
         val existing = servers.firstOrNull { it.id == candidateId }
         val hadDefault = servers.any { it.isDefault }
@@ -566,6 +715,8 @@ class BrowserController(private val activity: MainActivity) {
             name = finalName,
             url = normalizedUrl,
             note = note.trim(),
+            username = username.trim(),
+            password = password,
             isDefault = existing?.isDefault ?: !hadDefault,
             lastUsedAt = System.currentTimeMillis()
         )
@@ -615,7 +766,12 @@ class BrowserController(private val activity: MainActivity) {
                 loadBaseUrl(next.url, 0)
             } else {
                 cancelBaseWatchdog()
+                cancelAutoLogin()
+                loadGeneration++
+                pendingSession = null
+                sessionInjectedForLoad = false
                 showingErrorPage = false
+                pageError = null
                 failedUrl = null
                 webView.loadUrl("about:blank")
                 currentUrl = ""
@@ -778,66 +934,15 @@ class BrowserController(private val activity: MainActivity) {
 
     private fun showErrorPage(title: String, message: String, detail: String) {
         cancelBaseWatchdog()
+        cancelAutoLogin()
+        pendingSession = null
+        sessionInjectedForLoad = false
         showingErrorPage = true
+        pageError = PageError(title, message, detail)
         isLoading = false
         canGoBack = false
         applyShellColor(0xFF080B12.toInt())
-        val retryLabel = activity.getString(R.string.error_retry)
-        val initLabel = activity.getString(R.string.error_init)
-        val serversLabel = activity.getString(R.string.error_servers)
-        val tip = activity.getString(R.string.error_tip)
-        val safeTitle = TextUtils.htmlEncode(title)
-        val safeMessage = TextUtils.htmlEncode(message)
-        val safeDetail = TextUtils.htmlEncode(detail)
-        val safeTip = TextUtils.htmlEncode(tip)
-        val html = """
-            <!DOCTYPE html>
-            <html lang="en">
-            <head>
-              <meta charset="utf-8">
-              <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-              <title>$safeTitle</title>
-              <style>
-                :root { color-scheme: dark; }
-                * { box-sizing: border-box; }
-                html, body { margin: 0; padding: 0; min-height: 100%; background: #080B12; color: #E6EDF7; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif; }
-                body { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; }
-                .card { width: 100%; max-width: 420px; background: linear-gradient(160deg, #111A2C 0%, #0B1220 100%); border: 1px solid #24314A; border-radius: 24px; padding: 28px 24px 24px; box-shadow: 0 24px 60px rgba(0,0,0,.45); text-align: center; }
-                .logo { width: 72px; height: 72px; margin: 0 auto 18px; border-radius: 22px; background: radial-gradient(circle at 30% 20%, #1D2E52 0%, #0C1322 70%); border: 1px solid #2B3E62; display: flex; align-items: center; justify-content: center; }
-                h1 { margin: 0 0 10px; font-size: 21px; font-weight: 700; letter-spacing: .2px; }
-                p { margin: 0 0 14px; color: #94A3B8; font-size: 14px; line-height: 1.65; }
-                .detail { margin: 0 0 20px; padding: 10px 12px; border-radius: 12px; background: #0A1020; border: 1px solid #1E2A40; color: #7DD3FC; font-size: 12px; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-                .actions { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }
-                a.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; border-radius: 14px; text-decoration: none; font-size: 15px; font-weight: 600; padding: 0 16px; }
-                a.primary { color: #04121A; background: linear-gradient(120deg, #4FE3FF, #7C8CFF); }
-                a.secondary { color: #D6E4FF; background: #17223A; border: 1px solid #2C3D5C; }
-                .tip { margin: 0; font-size: 12px; color: #64748B; }
-              </style>
-            </head>
-            <body>
-              <div class="card">
-                <div class="logo">
-                  <svg width="44" height="44" viewBox="0 0 108 108" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M18 57C16 36 33 19 55 19C75 19 91 31 94 50" stroke="#4FE3FF" stroke-width="5" stroke-linecap="round"/>
-                    <path d="M27 55L54 31L81 55" stroke="#6D8CFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-                    <path d="M35 51V78H73V51" stroke="#9B86FF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
-                    <path d="M44 59H60M44 66H60M44 73H56" stroke="#6FEDFF" stroke-width="5" stroke-linecap="round"/>
-                  </svg>
-                </div>
-                <h1>$safeTitle</h1>
-                <p>$safeMessage</p>
-                <div class="detail">$safeDetail</div>
-                <div class="actions">
-                  <a class="btn primary" href="casapilot://retry">$retryLabel</a>
-                  <a class="btn secondary" href="casapilot://init">$initLabel</a>
-                  <a class="btn secondary" href="casapilot://servers">$serversLabel</a>
-                </div>
-                <p class="tip">$safeTip</p>
-              </div>
-            </body>
-            </html>
-        """.trimIndent()
-        webView.loadDataWithBaseURL(ERROR_BASE_URL, html, "text/html", "utf-8", null)
+        runCatching { webView.stopLoading() }
     }
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -866,6 +971,8 @@ class BrowserController(private val activity: MainActivity) {
 
     fun destroy() {
         cancelBaseWatchdog()
+        cancelAutoLogin()
+        controllerScope.cancel()
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         cancelPopupCapture()
@@ -898,7 +1005,6 @@ class BrowserController(private val activity: MainActivity) {
     companion object {
         const val REQUEST_FILE_CHOOSER = 4101
         private const val BASE_WATCHDOG_DELAY_MS = 3000L
-        private const val ERROR_BASE_URL = "casapilot://error"
         private val COLOR_REGEX =
             Regex("""rgba?\(\s*(\d+)\s*[,\s]\s*(\d+)\s*[,\s]\s*(\d+)(?:\s*[,/]\s*([0-9.]+))?\s*\)""")
     }
