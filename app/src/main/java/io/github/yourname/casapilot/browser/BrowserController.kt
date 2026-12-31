@@ -161,10 +161,6 @@ class BrowserController(private val activity: MainActivity) {
                 injectBootstrap()
             }
 
-            override fun onReceivedTitle(view: WebView?, title: String?) {
-                pageTitle = title?.takeIf { it.isNotBlank() } ?: ""
-            }
-
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 if (url.isNullOrBlank() || url.startsWith(ERROR_BASE_URL)) return
                 currentUrl = url
@@ -215,6 +211,12 @@ class BrowserController(private val activity: MainActivity) {
                     error?.url ?: ""
                 )
             }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                pageTitle = title?.takeIf { it.isNotBlank() } ?: ""
+            }
 
             override fun onCreateWindow(
                 view: WebView?,
@@ -252,9 +254,7 @@ class BrowserController(private val activity: MainActivity) {
                 }, 3000L)
                 return true
             }
-        }
 
-        webView.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (view == null || callback == null) return
                 val handler = onShowCustomView
