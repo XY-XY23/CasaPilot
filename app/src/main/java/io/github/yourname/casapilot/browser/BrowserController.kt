@@ -1541,17 +1541,41 @@ class BrowserController(private val activity: MainActivity) {
                   for (var i = 0; i < list.length; i++) rewriteSheet(list[i]);
                 } catch (e) {}
               }
+              // Some apps (EmbyX) compile their <style> text with the Tailwind CDN at runtime:
+              // every DOM class change makes Tailwind rewrite the whole <style> textContent,
+              // which throws away our CSSOM edits. Re-rewrite whenever that text changes.
+              function rescanStyleEl(el){
+                try {
+                  if (!el || el.tagName !== 'STYLE') return;
+                  if (el.__casapilotTxt !== el.textContent) el.__casapilotTxt = el.textContent;
+                  if (el.sheet) {
+                    seenSheets.delete(el.sheet);
+                    rewriteSheet(el.sheet);
+                  }
+                } catch (e) {}
+              }
+              function scanStyleTags(){
+                try {
+                  var tags = document.getElementsByTagName('style');
+                  for (var i = 0; i < tags.length; i++) {
+                    var el = tags[i];
+                    if (el.__casapilotTxt !== el.textContent) rescanStyleEl(el);
+                  }
+                } catch (e) {}
+              }
               function scanNode(n){
                 if (!n || n.nodeType !== 1) return;
                 try {
                   if (n.tagName === 'STYLE' || (n.tagName === 'LINK' && n.rel && n.rel.indexOf('stylesheet') >= 0)) {
+                    if (n.tagName === 'STYLE') { rescanStyleEl(n); return; }
                     if (n.sheet) rewriteSheet(n.sheet);
-                    if (n.tagName === 'LINK') n.addEventListener('load', function(){ rewriteSheet(this.sheet); });
+                    n.addEventListener('load', function(){ rewriteSheet(this.sheet); });
                     return;
                   }
                   if (n.querySelectorAll) {
                     var st = n.querySelectorAll('style,link[rel~="stylesheet"]');
                     for (var i = 0; i < st.length; i++) {
+                      if (st[i].tagName === 'STYLE') { rescanStyleEl(st[i]); continue; }
                       if (st[i].sheet) rewriteSheet(st[i].sheet);
                     }
                   }
@@ -1578,6 +1602,7 @@ class BrowserController(private val activity: MainActivity) {
                     }
                   }
                   scanSheets();
+                  scanStyleTags();
                 } catch (e) {}
               }
               window.__casapilotViewportFix = apply;
@@ -1591,16 +1616,20 @@ class BrowserController(private val activity: MainActivity) {
                     var mo = new MutationObserver(function(muts){
                       for (var i = 0; i < muts.length; i++) {
                         var rec = muts[i];
-                        if (rec.target && rec.target.nodeType === 1 && rec.target.tagName === 'STYLE') {
-                          if (rec.target.sheet) seenSheets.delete(rec.target.sheet);
-                          rewriteSheet(rec.target.sheet);
+                        var t = rec.target;
+                        if (t && t.nodeType === 1 && t.tagName === 'STYLE') {
+                          rescanStyleEl(t);
+                          continue;
+                        }
+                        if (t && t.nodeType === 3 && t.parentNode && t.parentNode.tagName === 'STYLE') {
+                          rescanStyleEl(t.parentNode);
                           continue;
                         }
                         var added = rec.addedNodes;
                         for (var j = 0; j < added.length; j++) scanNode(added[j]);
                       }
                     });
-                    mo.observe(root, {childList: true, subtree: true});
+                    mo.observe(root, {childList: true, characterData: true, subtree: true});
                   } catch (e) {}
                 }
                 window.__casapilotViewportFixTimer = setInterval(apply, 1000);
