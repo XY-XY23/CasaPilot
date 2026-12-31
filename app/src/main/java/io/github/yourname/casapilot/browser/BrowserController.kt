@@ -990,8 +990,10 @@ class BrowserController(private val activity: MainActivity) {
         val prefs = activity.getSharedPreferences("casapilot_store", Context.MODE_PRIVATE)
         val lastVersion = prefs.getInt("asset_cache_version", 0)
         if (lastVersion != BuildConfig.VERSION_CODE) {
+            // Clear only WebView's HTTP cache (root index.html) on upgrade. Keep the
+            // native asset cache keyed by URL, so a small CSS-only update does not force
+            // the user to re-download multi-megabyte bundles over a slow link.
             runCatching { webView.clearCache(true) }
-            deleteAssetCacheDir()
             prefs.edit().putInt("asset_cache_version", BuildConfig.VERSION_CODE).apply()
         }
     }
@@ -1436,7 +1438,7 @@ class BrowserController(private val activity: MainActivity) {
               if (!document.getElementById('casapilot-style')) {
                 var style = document.createElement('style');
                 style.id = 'casapilot-style';
-                style.textContent = 'html,body{box-sizing:border-box;height:100% !important;min-height:100% !important;margin:0;}#app{--vh:var(--casapilot-vh,1vh) !important;height:var(--casapilot-app-height,100vh) !important;min-height:var(--casapilot-app-height,100vh) !important;width:100vw !important;}';
+                style.textContent = 'html,body{box-sizing:border-box;height:100% !important;min-height:100% !important;margin:0;}#app{--vh:var(--casapilot-vh,1vh) !important;height:var(--casapilot-app-height,100vh) !important;min-height:var(--casapilot-app-height,100vh) !important;width:100vw !important;}@media screen and (max-width: 480px){#app .contents.pt-55{height:calc(var(--casapilot-app-height,100vh) - 44px) !important;}}';
                 (document.head || root).appendChild(style);
               }
               window.__casapilotSyncViewport();
