@@ -11,6 +11,7 @@ import android.net.http.SslError
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -48,8 +49,16 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 data class PageError(
     val title: String,
@@ -70,21 +79,27 @@ data class PageProbe(
     val hasVisibleButton: Boolean,
     val hasLoginPanel: Boolean,
     val readyState: String,
+    val homeCards: Int,
     val lastError: String
 ) {
     val looksLikeLogin: Boolean
         get() = hasPasswordInput || hasLoginPanel
 
-    /** Wallpaper-only shell has no text, no visible inputs and no buttons. */
+    /**
+     * A usable page must contain either the login form or a real dashboard.
+     * CasaOS Home renders its static "Apps / Drag icons to sort." section title (12 chars)
+     * long before the dashboard widgets and app list finish loading; treating that tiny
+     * title as usable hid the loading overlay and left the user staring at wallpaper.
+     */
     val hasUsableContent: Boolean
         get() = appHeight >= 40 && (
             looksLikeLogin ||
-                (textLen >= 6 && appHeight >= 80) ||
-                (hasVisibleInput && hasVisibleButton)
+                (appHeight >= 80 && (textLen >= 30 || homeCards > 0)) ||
+                (hasVisibleInput && hasVisibleButton && appHeight >= 80)
             )
 
     val looksLikeDashboard: Boolean
-        get() = !looksLikeLogin && textLen >= 12 && appHeight >= 120
+        get() = !looksLikeLogin && appHeight >= 120 && (textLen >= 30 || homeCards > 0)
 }
 
 class BrowserController(private val activity: MainActivity) {
@@ -171,15 +186,26 @@ class BrowserController(private val activity: MainActivity) {
     private var insetLeft = 0f
     private var insetRight = 0f
     private var lastShellArgb = 0xFF080B12.toInt()
-    private var lastJsError: String = ""
+    private val recentErrors = CopyOnWriteArrayList<String>()
+    private val assetLocks = ConcurrentHashMap<String, Any>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var baseWatchdog: Runnable? = null
     private var baseWatchdogToken = 0
+    private var pendingWatchdogStage: Int? = null
+    private var watchdogStage = 0
+    private var watchdogStartedAt = 0L
+    private var stagePollCount = 0
+
+    // One-shot same-origin bootstrap page used to seed localStorage with the native login
+    // session before the CasaOS SPA is loaded. This replaces the old "load SPA -> inject ->
+    // reload SPA" sequence, which downloaded the whole 2 MB app bundle twice per launch.
+    @Volatile
+    private var sessionBootstrapUrl: String? = null
+    @Volatile
+    private var pendingBootstrapHtml: String? = null
 
     private val controllerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var autoLoginJob: Job? = null
-    private var pendingSession: CasaOsSession? = null
-    private var sessionInjectedForLoad = false
     private var loadGeneration = 0
     private var initialLoadDone = false
     private var lastLayoutWidth = 0
@@ -187,6 +213,7 @@ class BrowserController(private val activity: MainActivity) {
 
     init {
         configureWebView()
+        clearStaleCacheOnUpgrade()
         ensureActiveServer()
         // Do not load the URL before the WebView is attached and measured. CasaOS computes
         // its --vh viewport unit from window.innerHeight once at mount; loading at 0x0
@@ -234,7 +261,11 @@ class BrowserController(private val activity: MainActivity) {
             allowContentAccess = true
             builtInZoomControls = false
             displayZoomControls = false
-            cacheMode = WebSettings.LOAD_NO_CACHE
+            // Keep normal HTTP caching. Forcing LOAD_NO_CACHE made every launch re-download
+            // CasaOS's multi-megabyte bundles from the slow Tailscale link, which is exactly
+            // what broke the page after the first simple version worked. Stale cache is
+            // cleared once per app upgrade in clearStaleCacheOnUpgrade().
+            cacheMode = WebSettings.LOAD_DEFAULT
         }
         val baseUa = webView.settings.userAgentString ?: "Mozilla/5.0 (Linux; Android)"
         mobileUserAgent = "$baseUa CasaPilot/${BuildConfig.VERSION_NAME}"
@@ -263,17 +294,49 @@ class BrowserController(private val activity: MainActivity) {
                 val uri = request?.url ?: return null
                 if (!request.method.equals("GET", ignoreCase = true)) return null
                 if (!isSameServerDocument(uri.toString())) return null
+
+                // 1) One-shot same-origin page that seeds localStorage with the native login
+                // session and immediately replaces itself with the real CasaOS URL. The SPA
+                // therefore loads exactly once with a valid session already in place.
+                val bootUrl = sessionBootstrapUrl
+                val bootHtml = pendingBootstrapHtml
+                if (bootUrl != null && bootHtml != null && uri.toString() == bootUrl) {
+                    return WebResourceResponse(
+                        "text/html",
+                        "utf-8",
+                        200,
+                        "OK",
+                        mapOf("Cache-Control" to "no-store"),
+                        bootHtml.toByteArray(Charsets.UTF_8).inputStream()
+                    )
+                }
+
                 val path = uri.path.orEmpty().trimEnd('/')
-                if (!path.endsWith("/v1/users/status")) return null
-                val body = CasaOsAuth.fetchUserStatusRaw(uri.toString()) ?: return null
-                return WebResourceResponse(
-                    "application/json",
-                    "utf-8",
-                    200,
-                    "OK",
-                    mapOf("Cache-Control" to "no-store"),
-                    body.toByteArray(Charsets.UTF_8).inputStream()
-                )
+
+                // 2) CasaOS's router guard awaits /v1/users/status before rendering the
+                // matched route. Proxy this small endpoint through the native stack.
+                if (path.endsWith("/v1/users/status")) {
+                    val body = CasaOsAuth.fetchUserStatusRaw(uri.toString()) ?: return null
+                    return WebResourceResponse(
+                        "application/json",
+                        "utf-8",
+                        200,
+                        "OK",
+                        mapOf("Cache-Control" to "no-store"),
+                        body.toByteArray(Charsets.UTF_8).inputStream()
+                    )
+                }
+
+                // 3) Cache static JS/CSS/font/image assets natively. CasaOS's server gzips
+                // large files extremely slowly (~12 KB/s) while identity is ~6x faster;
+                // WebView always asks for gzip. Fetching with Accept-Encoding: identity and
+                // keeping a disk cache makes first load much faster and every later launch
+                // instant even on a slow Tailscale relay.
+                if (isCacheableAsset(uri)) {
+                    val range = request.requestHeaders?.keys?.any { it.equals("Range", ignoreCase = true) } == true
+                    if (!range) return interceptAsset(uri)
+                }
+                return null
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -287,28 +350,28 @@ class BrowserController(private val activity: MainActivity) {
             override fun onPageFinished(view: WebView?, url: String?) {
                 if (showingErrorPage) return
                 if (url.isNullOrBlank() || url == "about:blank") return
+                val bootUrl = sessionBootstrapUrl
+                // The tiny bootstrap page immediately redirects to the real CasaOS page.
+                // Ignore it so its onPageFinished cannot arm the watchdog too early.
+                if (bootUrl != null && url == bootUrl) return
+                if (bootUrl != null) {
+                    sessionBootstrapUrl = null
+                    pendingBootstrapHtml = null
+                }
                 isLoading = false
                 currentUrl = view?.url ?: url
                 canGoBack = view?.canGoBack() == true
-                val session = pendingSession
-                if (session != null && !sessionInjectedForLoad && isSameServerDocument(url)) {
-                    injectSession(session)
-                    return
-                }
                 injectBootstrap()
-                if (loginOverlayVisible && loginBusy && isSameServerDocument(url)) {
-                    val generation = loadGeneration
-                    mainHandler.postDelayed({
-                        if (generation != loadGeneration || showingErrorPage) return@postDelayed
-                        if (loginOverlayVisible && loginBusy) {
-                            inspectPage { probe ->
-                                if (generation == loadGeneration && probe?.hasUsableContent == true) {
-                                    loginOverlayVisible = false
-                                    loginBusy = false
-                                }
-                            }
-                        }
-                    }, 1200L)
+
+                if (isSameServerDocument(url)) {
+                    val stage = pendingWatchdogStage
+                    if (stage != null) {
+                        pendingWatchdogStage = null
+                        startBaseWatchdog(stage)
+                    } else if (loginOverlayVisible && loginBusy) {
+                        // Native login succeeded earlier and the page navigated by itself.
+                        startBaseWatchdog(3)
+                    }
                 }
             }
 
@@ -529,6 +592,37 @@ class BrowserController(private val activity: MainActivity) {
         }
     }
 
+    private fun resetSessionBootstrap() {
+        sessionBootstrapUrl = null
+        pendingBootstrapHtml = null
+    }
+
+    private fun resetDiagnostics() {
+        recentErrors.clear()
+        diagnosticSummary = ""
+    }
+
+    /**
+     * Arm a watchdog for a navigation that has just been started. Normal full page loads
+     * are caught by onPageFinished(); this also covers same-document hash navigations where
+     * WebView does not fire onPageFinished again.
+     */
+    private fun armWatchdogAfterNavigation(stage: Int) {
+        pendingWatchdogStage = stage
+        val generation = loadGeneration
+        mainHandler.postDelayed({
+            if (generation != loadGeneration || showingErrorPage) return@postDelayed
+            if (pendingWatchdogStage != stage) return@postDelayed
+            val cur = webView.url.orEmpty()
+            val boot = sessionBootstrapUrl
+            if (boot != null && cur == boot) return@postDelayed
+            if (!isLoading && webView.progress >= 100 && isSameServerDocument(cur)) {
+                pendingWatchdogStage = null
+                startBaseWatchdog(stage)
+            }
+        }, 1200L)
+    }
+
     private fun loadBaseUrl(
         url: String,
         stage: Int = stageForUrl(url),
@@ -538,9 +632,9 @@ class BrowserController(private val activity: MainActivity) {
         cancelBaseWatchdog()
         cancelAutoLogin()
         loadGeneration++
-        pendingSession = null
-        sessionInjectedForLoad = false
-        diagnosticSummary = ""
+        pendingWatchdogStage = null
+        resetSessionBootstrap()
+        resetDiagnostics()
         loginError = null
         clearErrorState()
 
@@ -561,7 +655,7 @@ class BrowserController(private val activity: MainActivity) {
         loginBusy = false
         loginMessage = ""
         loadUrlInternal(url)
-        startBaseWatchdog(stage)
+        armWatchdogAfterNavigation(stage)
     }
 
     private fun startNativeLogin(server: ServerConfig, generation: Int, isAuto: Boolean) {
@@ -575,23 +669,28 @@ class BrowserController(private val activity: MainActivity) {
                     loginBusy = true
                     loginMessage = activity.getString(R.string.login_busy_entering)
                     loginError = null
-                    pendingSession = outcome.session
-                    sessionInjectedForLoad = false
                     clearErrorState()
+                    applySessionCookies(outcome.session, server.url)
                     val base = server.url.trimEnd('/')
-                    webView.loadUrl("$base/#/")
-                    startBaseWatchdog(3)
+                    val bootUrl = "$base/__casapilot_session__"
+                    sessionBootstrapUrl = bootUrl
+                    pendingBootstrapHtml = buildSessionBootstrapHtml(outcome.session, "$base/#/")
+                    clearErrorState()
+                    // Load a tiny same-origin page that writes localStorage and immediately
+                    // replaces itself with the real CasaOS URL. The SPA is downloaded once.
+                    webView.stopLoading()
+                    webView.loadUrl(bootUrl)
+                    armWatchdogAfterNavigation(3)
                 }
                 is LoginOutcome.TwoFactorRequired -> {
                     loginOverlayVisible = false
                     loginBusy = false
                     loginMessage = ""
-                    pendingSession = null
-                    sessionInjectedForLoad = false
+                    resetSessionBootstrap()
                     clearErrorState()
                     val base = server.url.trimEnd('/')
-                    webView.loadUrl("$base/#/login")
-                    startBaseWatchdog(2)
+                    loadUrlInternal("$base/#/login")
+                    armWatchdogAfterNavigation(2)
                     Toast.makeText(
                         activity,
                         activity.getString(R.string.toast_two_factor_required),
@@ -602,8 +701,7 @@ class BrowserController(private val activity: MainActivity) {
                     loginOverlayVisible = true
                     loginBusy = false
                     loginMessage = ""
-                    pendingSession = null
-                    sessionInjectedForLoad = false
+                    resetSessionBootstrap()
                     val prefix = if (isAuto) {
                         activity.getString(R.string.error_login_title) + "："
                     } else {
@@ -616,6 +714,39 @@ class BrowserController(private val activity: MainActivity) {
                 }
             }
         }
+    }
+
+    private fun applySessionCookies(session: CasaOsSession, baseUrl: String) {
+        val cookieManager = CookieManager.getInstance()
+        session.cookies.forEach { cookie ->
+            runCatching { cookieManager.setCookie(baseUrl, cookie) }
+        }
+        runCatching { cookieManager.flush() }
+    }
+
+    private fun jsLiteral(value: String): String =
+        JSONObject.quote(value).replace("<", "\\u003c")
+
+    private fun buildSessionBootstrapHtml(session: CasaOsSession, targetUrl: String): String {
+        val version = session.version.ifBlank { "0.0.0" }
+        return """
+            <!doctype html>
+            <html><head><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+            <style>html,body{margin:0;height:100%;background:#06101e;}</style></head>
+            <body><script>
+            (function(){
+              try {
+                localStorage.setItem('access_token', ${jsLiteral(session.accessToken)});
+                localStorage.setItem('refresh_token', ${jsLiteral(session.refreshToken)});
+                localStorage.setItem('expires_at', ${jsLiteral(session.expiresAt)});
+                localStorage.setItem('user', ${jsLiteral(session.userJson)});
+                localStorage.setItem('version', ${jsLiteral(version)});
+              } catch (e) {}
+              location.replace(${jsLiteral(targetUrl)});
+            })();
+            </script></body></html>
+        """.trimIndent()
     }
 
     private fun cancelAutoLogin() {
@@ -640,9 +771,9 @@ class BrowserController(private val activity: MainActivity) {
         cancelBaseWatchdog()
         cancelAutoLogin()
         loadGeneration++
-        pendingSession = null
-        sessionInjectedForLoad = false
-        diagnosticSummary = ""
+        pendingWatchdogStage = null
+        resetSessionBootstrap()
+        resetDiagnostics()
         loginOverlayVisible = true
         loginBusy = true
         loginError = null
@@ -666,62 +797,47 @@ class BrowserController(private val activity: MainActivity) {
         }
     }
 
-    private fun injectSession(session: CasaOsSession) {
-        if (sessionInjectedForLoad) return
-        sessionInjectedForLoad = true
-        pendingSession = null
-        val base = activeServer?.url ?: return
-        val cookieManager = CookieManager.getInstance()
-        session.cookies.forEach { cookie ->
-            runCatching { cookieManager.setCookie(base, cookie) }
-        }
-        runCatching { cookieManager.flush() }
-        val version = session.version.ifBlank { "0.0.0" }
+    private fun navigateHash(route: String, stage: Int) {
         val js = """
             (function(){
               try {
-                localStorage.setItem('access_token', ${JSONObject.quote(session.accessToken)});
-                localStorage.setItem('refresh_token', ${JSONObject.quote(session.refreshToken)});
-                localStorage.setItem('expires_at', ${JSONObject.quote(session.expiresAt)});
-                localStorage.setItem('user', ${JSONObject.quote(session.userJson)});
-                localStorage.setItem('version', ${JSONObject.quote(version)});
-                if (window.location.hash !== '#/') {
-                  window.location.hash = '#/';
+                var h = '#/$route';
+                if (window.location.hash !== h) {
+                  window.location.hash = h;
+                } else {
+                  window.dispatchEvent(new HashChangeEvent('hashchange'));
                 }
-                return 'ok';
-              } catch (e) {
-                return 'err:' + e;
-              }
+              } catch (e) {}
             })();
         """.trimIndent()
-        val generation = loadGeneration
-        webView.evaluateJavascript(js) {
-            mainHandler.postDelayed({
-                if (generation != loadGeneration || showingErrorPage) return@postDelayed
-                webView.reload()
-            }, 220L)
-        }
+        webView.evaluateJavascript(js, null)
+        startBaseWatchdog(stage)
     }
 
-    private fun startBaseWatchdog(stage: Int) {
+    private fun startBaseWatchdog(
+        stage: Int,
+        resetTimer: Boolean = true,
+        delayMs: Long = BASE_WATCHDOG_DELAY_MS
+    ) {
         cancelBaseWatchdog()
         val base = activeServer?.url?.trimEnd('/') ?: return
+        watchdogStage = stage
+        if (resetTimer) {
+            watchdogStartedAt = SystemClock.uptimeMillis()
+            stagePollCount = 0
+        }
         val token = baseWatchdogToken
         val generation = loadGeneration
         val runnable = Runnable {
             if (token != baseWatchdogToken || generation != loadGeneration) return@Runnable
             if (showingErrorPage) return@Runnable
             if (autoLoginJob?.isActive == true) {
-                startBaseWatchdog(stage)
+                mainHandler.postDelayed(this, 700L)
                 return@Runnable
             }
             val current = webView.url.orEmpty()
             if (!current.startsWith("http://") && !current.startsWith("https://")) return@Runnable
             if (!isSameServerDocument(current)) return@Runnable
-            if (stage == 3 && pendingSession != null && !sessionInjectedForLoad) {
-                startBaseWatchdog(3)
-                return@Runnable
-            }
             inspectPage { probe ->
                 if (token != baseWatchdogToken || generation != loadGeneration) return@inspectPage
                 if (showingErrorPage) return@inspectPage
@@ -734,32 +850,42 @@ class BrowserController(private val activity: MainActivity) {
                     return@inspectPage
                 }
                 when (stage) {
-                    0 -> {
-                        loadUrlInternal("$base/#/welcome")
-                        startBaseWatchdog(1)
-                    }
-                    1 -> {
-                        loadUrlInternal("$base/#/login")
-                        startBaseWatchdog(2)
+                    0 -> navigateHash("welcome", 1)
+                    1 -> navigateHash("login", 2)
+                    2 -> {
+                        // Give the lazily-loaded login page a few seconds before falling back
+                        // to the native login card.
+                        stagePollCount++
+                        if (stagePollCount < 3) {
+                            startBaseWatchdog(2, resetTimer = false, delayMs = 2500L)
+                        } else {
+                            showNativeLoginFallback(probe)
+                        }
                     }
                     else -> {
-                        failedUrl = base
-                        val server = activeServer
-                        if (server != null && server.hasCredentials) {
+                        // Signed in natively. Keep the "opening CasaOS" overlay visible while
+                        // the multi-megabyte Home bundle loads over a slow link, and poll
+                        // until real dashboard content appears.
+                        val elapsed = SystemClock.uptimeMillis() - watchdogStartedAt
+                        if (elapsed >= STAGE3_MAX_WAIT_MS) {
+                            failedUrl = base
                             showErrorPage(
                                 activity.getString(R.string.error_blank_title),
                                 activity.getString(R.string.error_blank_message),
                                 buildDiagnostics(probe)
                             )
                         } else {
-                            showNativeLoginFallback(probe)
+                            if (elapsed >= STAGE3_SLOW_HINT_MS && loginOverlayVisible && loginBusy) {
+                                loginMessage = activity.getString(R.string.login_busy_slow)
+                            }
+                            startBaseWatchdog(3, resetTimer = false, delayMs = STAGE3_POLL_MS)
                         }
                     }
                 }
             }
         }
         baseWatchdog = runnable
-        mainHandler.postDelayed(runnable, BASE_WATCHDOG_DELAY_MS)
+        mainHandler.postDelayed(runnable, delayMs)
     }
 
     private fun cancelBaseWatchdog() {
@@ -771,8 +897,8 @@ class BrowserController(private val activity: MainActivity) {
     private fun showNativeLoginFallback(probe: PageProbe?) {
         cancelBaseWatchdog()
         cancelAutoLogin()
-        pendingSession = null
-        sessionInjectedForLoad = false
+        pendingWatchdogStage = null
+        resetSessionBootstrap()
         showingErrorPage = false
         pageError = null
         loginOverlayVisible = true
@@ -816,6 +942,7 @@ class BrowserController(private val activity: MainActivity) {
                 hasVisibleButton = o.optBoolean("hasVisibleButton"),
                 hasLoginPanel = o.optBoolean("hasLoginPanel"),
                 readyState = o.optString("readyState"),
+                homeCards = o.optInt("homeCards"),
                 lastError = o.optString("lastError")
             )
         } catch (_: Exception) {
@@ -830,21 +957,186 @@ class BrowserController(private val activity: MainActivity) {
         if (url.isNotBlank()) parts.add(url)
         if (probe != null) {
             parts.add("innerH=${probe.innerHeight} app=${probe.appWidth}x${probe.appHeight}")
-            parts.add("text=${probe.textLen}")
+            parts.add("text=${probe.textLen} cards=${probe.homeCards}")
             parts.add("pass=${if (probe.hasPasswordInput) 1 else 0}")
             parts.add("login=${if (probe.hasLoginPanel) 1 else 0}")
             if (probe.textSample.isNotBlank()) {
                 parts.add("“${probe.textSample.take(36)}”")
             }
         }
-        val error = probe?.lastError?.takeIf { it.isNotBlank() } ?: lastJsError
-        if (error.isNotBlank()) parts.add("JS: ${error.take(160)}")
+        val errors = LinkedHashSet<String>()
+        probe?.lastError?.takeIf { it.isNotBlank() }?.let { errors.add(it) }
+        recentErrors.takeLast(2).forEach { errors.add(it) }
+        if (errors.isNotEmpty()) {
+            parts.add("JS: ${errors.joinToString(" ; ").take(260)}")
+        }
         return parts.joinToString(" · ")
     }
 
     private fun recordJsError(message: String?) {
         val clean = message?.replace('\n', ' ')?.trim()?.takeIf { it.isNotBlank() } ?: return
-        lastJsError = clean.take(240)
+        val short = clean.take(240)
+        if (recentErrors.lastOrNull() != short) {
+            recentErrors.add(short)
+            while (recentErrors.size > 4) {
+                runCatching { recentErrors.removeAt(0) }
+            }
+        }
+    }
+
+    // ------------------------- native static asset cache -------------------------
+
+    private fun clearStaleCacheOnUpgrade() {
+        val prefs = activity.getSharedPreferences("casapilot_store", Context.MODE_PRIVATE)
+        val lastVersion = prefs.getInt("asset_cache_version", 0)
+        if (lastVersion != BuildConfig.VERSION_CODE) {
+            runCatching { webView.clearCache(true) }
+            deleteAssetCacheDir()
+            prefs.edit().putInt("asset_cache_version", BuildConfig.VERSION_CODE).apply()
+        }
+    }
+
+    private fun assetCacheDir(): File {
+        val dir = File(activity.cacheDir, "casapilot_assets")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun deleteAssetCacheDir() {
+        runCatching {
+            val dir = File(activity.cacheDir, "casapilot_assets")
+            if (dir.exists()) dir.deleteRecursively()
+        }
+    }
+
+    private fun isCacheableAsset(uri: Uri): Boolean {
+        val path = uri.path.orEmpty().lowercase(Locale.US)
+        if (path.startsWith("/v1/") || path.startsWith("/api/") || path.endsWith("/v1/users/status")) {
+            return false
+        }
+        val ext = path.substringAfterLast('.', "")
+        return ext in CACHEABLE_ASSET_EXTENSIONS
+    }
+
+    private fun assetExtension(uri: Uri): String =
+        uri.path.orEmpty().lowercase(Locale.US).substringAfterLast('.', "")
+
+    private fun mimeForExtension(ext: String): String = when (ext) {
+        "js", "mjs" -> "application/javascript"
+        "css" -> "text/css"
+        "json" -> "application/json"
+        "woff2" -> "font/woff2"
+        "woff" -> "font/woff"
+        "ttf" -> "font/ttf"
+        "otf" -> "font/otf"
+        "svg" -> "image/svg+xml"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "ico" -> "image/x-icon"
+        "mp4", "webm" -> "video/$ext"
+        else -> "application/octet-stream"
+    }
+
+    private fun isTextAsset(ext: String): Boolean =
+        ext == "js" || ext == "mjs" || ext == "css" || ext == "json" || ext == "svg"
+
+    private fun assetCacheKey(url: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder()
+        for (b in digest) sb.append(String.format(Locale.US, "%02x", b))
+        return sb.toString()
+    }
+
+    private fun interceptAsset(uri: Uri): WebResourceResponse? {
+        val url = uri.toString()
+        val ext = assetExtension(uri)
+        val key = assetCacheKey(url)
+        val lock = assetLocks.getOrPut(key) { Any() }
+        synchronized(lock) {
+            val file = File(assetCacheDir(), key)
+            if (!file.exists() || file.length() <= 0L) {
+                if (!fetchAssetToCache(url, file)) {
+                    runCatching { assetLocks.remove(key, lock) }
+                    return null
+                }
+            }
+            val charset = if (isTextAsset(ext)) "utf-8" else null
+            return try {
+                WebResourceResponse(
+                    mimeForExtension(ext),
+                    charset,
+                    200,
+                    "OK",
+                    mapOf("Cache-Control" to "public, max-age=86400"),
+                    FileInputStream(file)
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    /**
+     * Downloads one static asset with Accept-Encoding: identity. CasaOS's server gzips
+     * very slowly on this box, so letting WebView negotiate gzip makes 2-3 MB bundles take
+     * minutes and frequently fail with net::ERR_FAILED.
+     */
+    private fun fetchAssetToCache(url: String, target: File): Boolean {
+        val tmp = File(target.parentFile, target.name + ".part")
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 30000
+                instanceFollowRedirects = true
+                useCaches = false
+                setRequestProperty("Accept-Encoding", "identity")
+                setRequestProperty(
+                    "User-Agent",
+                    mobileUserAgent.ifBlank { "Mozilla/5.0 (Linux; Android) CasaPilot" }
+                )
+            }
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                tmp.delete()
+                return false
+            }
+            var total = 0L
+            connection.inputStream.use { input ->
+                FileOutputStream(tmp).use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (total + read > MAX_ASSET_BYTES) {
+                            tmp.delete()
+                            return false
+                        }
+                        output.write(buffer, 0, read)
+                        total += read
+                    }
+                    output.flush()
+                }
+            }
+            if (total <= 0L) {
+                tmp.delete()
+                return false
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            true
+        } catch (_: Exception) {
+            runCatching { tmp.delete() }
+            false
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
     }
 
     fun openInitializationPage() {
@@ -937,8 +1229,8 @@ class BrowserController(private val activity: MainActivity) {
                 cancelBaseWatchdog()
                 cancelAutoLogin()
                 loadGeneration++
-                pendingSession = null
-                sessionInjectedForLoad = false
+                pendingWatchdogStage = null
+                resetSessionBootstrap()
                 clearErrorState()
                 loginOverlayVisible = false
                 loginBusy = false
@@ -992,6 +1284,8 @@ class BrowserController(private val activity: MainActivity) {
 
     fun clearWebViewCache() {
         webView.clearCache(true)
+        deleteAssetCacheDir()
+        resetDiagnostics()
     }
 
     fun toggleUserAgent() {
@@ -1185,8 +1479,8 @@ class BrowserController(private val activity: MainActivity) {
     private fun showErrorPage(title: String, message: String, detail: String) {
         cancelBaseWatchdog()
         cancelAutoLogin()
-        pendingSession = null
-        sessionInjectedForLoad = false
+        pendingWatchdogStage = null
+        resetSessionBootstrap()
         loginOverlayVisible = false
         loginBusy = false
         loginMessage = ""
@@ -1266,6 +1560,14 @@ class BrowserController(private val activity: MainActivity) {
     companion object {
         const val REQUEST_FILE_CHOOSER = 4101
         private const val BASE_WATCHDOG_DELAY_MS = 3000L
+        private const val STAGE3_POLL_MS = 2000L
+        private const val STAGE3_SLOW_HINT_MS = 6000L
+        private const val STAGE3_MAX_WAIT_MS = 150_000L
+        private const val MAX_ASSET_BYTES = 32L * 1024L * 1024L
+        private val CACHEABLE_ASSET_EXTENSIONS = setOf(
+            "js", "mjs", "css", "woff2", "woff", "ttf", "otf",
+            "svg", "png", "jpg", "jpeg", "webp", "gif", "ico", "mp4", "webm"
+        )
         private val COLOR_REGEX =
             Regex("""rgba?\(\s*(\d+)\s*[,\s]\s*(\d+)\s*[,\s]\s*(\d+)(?:\s*[,/]\s*([0-9.]+))?\s*\)""")
 
@@ -1295,6 +1597,11 @@ class BrowserController(private val activity: MainActivity) {
                   var lr = lp.getBoundingClientRect();
                   if (lr.width < 2 || lr.height < 2) lp = null;
                 }
+                var cards = 0;
+                try {
+                  cards = document.querySelectorAll('.app-card').length;
+                  if (!cards) cards = document.querySelectorAll('.app-list .handle').length;
+                } catch (_) {}
                 var txt = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').trim();
                 return JSON.stringify({
                   url: location.href,
@@ -1309,6 +1616,7 @@ class BrowserController(private val activity: MainActivity) {
                   hasVisibleButton: hasVisBtn,
                   hasLoginPanel: !!lp,
                   readyState: document.readyState || '',
+                  homeCards: cards,
                   lastError: window.__casapilotLastError || ''
                 });
               } catch (e) {

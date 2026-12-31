@@ -58,7 +58,7 @@
     <string name="hide_handle_desc">开启后把手与边缘滑动条完全不可见且不响应触摸；仍可长按系统返回键呼出控制台。</string>
     <string name="about_section">关于</string>
     <string name="about_text">CasaPilot 是一个开源、极简的 CasaOS WebView 封装应用。\n基于 Kotlin 与 Jetpack Compose Material 3 构建。\n采用 MIT 开源许可证。</string>
-    <string name="open_source_license">开源 · MIT License · v1.2.1</string>
+    <string name="open_source_license">开源 · MIT License · v1.3.0</string>
     <string name="toast_cache_cleared">已清除 WebView 缓存</string>
     <string name="toast_ua_desktop">已切换为桌面 User-Agent</string>
     <string name="toast_ua_mobile">已切换为移动 User-Agent</string>
@@ -82,6 +82,7 @@
     <string name="login_overlay_title">登录 CasaOS</string>
     <string name="login_busy_auto">正在登录 %1$s…</string>
     <string name="login_busy_entering">登录成功，正在进入 CasaOS…</string>
+    <string name="login_busy_slow">正在加载 CasaOS 面板资源…\n网络较慢，首次加载可能需要 1–2 分钟，完成后会缓存，下次秒开。请勿退出。</string>
     <string name="login_error_empty">请输入用户名和密码</string>
     <string name="login_blank_hint">CasaOS 网页登录页没有正常显示。请直接在这里输入用户名和密码，CasaPilot 会调用官方登录接口并把登录态写入面板。</string>
     <string name="login_action">登录并进入</string>
