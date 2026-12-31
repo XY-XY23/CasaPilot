@@ -832,7 +832,7 @@ class BrowserController(private val activity: MainActivity) {
             if (token != baseWatchdogToken || generation != loadGeneration) return@Runnable
             if (showingErrorPage) return@Runnable
             if (autoLoginJob?.isActive == true) {
-                mainHandler.postDelayed(this, 700L)
+                mainHandler.postDelayed({ startBaseWatchdog(stage, resetTimer = false) }, 700L)
                 return@Runnable
             }
             val current = webView.url.orEmpty()
