@@ -1293,6 +1293,24 @@ class BrowserController(private val activity: MainActivity) {
             return true
         }
         if (!webView.canGoBack()) return false
+        // A freshly created WebView keeps its initial about:blank as the first history
+        // entry, so canGoBack() was true on the CasaOS home page and a single Back press
+        // navigated to about:blank, blanking the whole app (the page watchdog then
+        // thrashed through welcome/login). Treat about:blank as "nothing to go back to".
+        val prevUrl = try {
+            val list = webView.copyBackForwardList()
+            val idx = list.currentIndex - 1
+            if (idx >= 0) list.getItemAtIndex(idx)?.url else null
+        } catch (_: Exception) {
+            null
+        }
+        if (prevUrl.isNullOrBlank() || prevUrl == "about:blank") {
+            if (showingErrorPage) {
+                goHome()
+                return true
+            }
+            return false
+        }
         webView.goBack()
         return true
     }
