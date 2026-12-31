@@ -71,10 +71,17 @@ class ServerStore(context: Context) {
         prefs.edit().putBoolean(KEY_HANDLE_RIGHT, onRight).apply()
     }
 
+    fun loadHandleHidden(): Boolean = prefs.getBoolean(KEY_HANDLE_HIDDEN, false)
+
+    fun saveHandleHidden(hidden: Boolean) {
+        prefs.edit().putBoolean(KEY_HANDLE_HIDDEN, hidden).apply()
+    }
+
     companion object {
         private const val KEY_SERVERS = "servers_json"
         private const val KEY_ACTIVE_ID = "active_server_id"
         private const val KEY_HANDLE_FRACTION = "handle_fraction"
         private const val KEY_HANDLE_RIGHT = "handle_right"
+        private const val KEY_HANDLE_HIDDEN = "handle_hidden"
     }
 }

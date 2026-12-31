@@ -9,6 +9,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.text.TextUtils
 import android.view.View
@@ -79,6 +81,9 @@ class BrowserController(private val activity: MainActivity) {
     var handleFraction by mutableStateOf(store.loadHandleFraction())
         private set
 
+    var handleHidden by mutableStateOf(store.loadHandleHidden())
+        private set
+
     var showingErrorPage by mutableStateOf(false)
         private set
 
@@ -101,11 +106,14 @@ class BrowserController(private val activity: MainActivity) {
     private var insetLeft = 0f
     private var insetRight = 0f
     private var lastShellArgb = 0xFF080B12.toInt()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var baseWatchdog: Runnable? = null
+    private var baseWatchdogToken = 0
 
     init {
         configureWebView()
         ensureActiveServer()
-        activeServer?.let { loadUrlInternal(it.url) }
+        activeServer?.let { loadBaseUrl(it.url, 0) }
     }
 
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
@@ -125,7 +133,7 @@ class BrowserController(private val activity: MainActivity) {
             allowContentAccess = true
             builtInZoomControls = false
             displayZoomControls = false
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = WebSettings.LOAD_NO_CACHE
         }
         val baseUa = webView.settings.userAgentString ?: "Mozilla/5.0 (Linux; Android)"
         mobileUserAgent = "$baseUa CasaPilot/1.0"
@@ -146,6 +154,10 @@ class BrowserController(private val activity: MainActivity) {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 if (url.isNullOrBlank() || url.startsWith(ERROR_BASE_URL)) return
+                val base = activeServer?.url
+                if (baseWatchdog != null && base != null && (url.startsWith("http://") || url.startsWith("https://")) && !isSameServerDocument(url)) {
+                    cancelBaseWatchdog()
+                }
                 showingErrorPage = false
                 failedUrl = null
                 isLoading = true
@@ -226,6 +238,7 @@ class BrowserController(private val activity: MainActivity) {
             ): Boolean {
                 if (resultMsg == null) return false
                 if (!isAtCasaOsDashboard()) return false
+                if (isAuthRoute()) return false
                 if (popupCaptureView != null) return false
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
                 val temp = WebView(activity)
@@ -327,6 +340,7 @@ class BrowserController(private val activity: MainActivity) {
         if (scheme == "casapilot") {
             when (uri.host?.lowercase(Locale.US)) {
                 "retry" -> retry()
+                "init" -> openInitializationPage()
                 "servers" -> drawerOpen = true
             }
             return true
@@ -337,7 +351,20 @@ class BrowserController(private val activity: MainActivity) {
     private fun capturePopupUrl(url: String?) {
         if (url.isNullOrBlank()) return
         cancelPopupCapture()
-        loadUrlInternal(url)
+        when {
+            isApplicationJump(url) -> {
+                // A different host/port (for example an Emby app on another port):
+                // open it as a top-level page instead of an iframe-prone popup window.
+                loadUrlInternal(url)
+            }
+            isSameServerDocument(url) -> {
+                // A CasaOS-internal route/popup: let the main WebView follow it normally.
+                loadUrlInternal(url)
+            }
+            else -> {
+                // Unknown / unsupported popup target: do not hijack the main page.
+            }
+        }
     }
 
     private fun cancelPopupCapture() {
@@ -366,6 +393,51 @@ class BrowserController(private val activity: MainActivity) {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun isApplicationJump(url: String): Boolean {
+        val base = activeServer?.url ?: return false
+        return try {
+            val a = Uri.parse(base)
+            val b = Uri.parse(url)
+            val schemeB = b.scheme?.lowercase(Locale.US)
+            if (schemeB != "http" && schemeB != "https") return false
+            val sameOrigin = a.scheme.equals(b.scheme, ignoreCase = true) &&
+                a.host.equals(b.host, ignoreCase = true) &&
+                effectivePort(a) == effectivePort(b)
+            !sameOrigin
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isSameServerDocument(url: String): Boolean {
+        val base = activeServer?.url ?: return false
+        return try {
+            val a = Uri.parse(base)
+            val b = Uri.parse(url)
+            val schemeB = b.scheme?.lowercase(Locale.US)
+            if (schemeB != "http" && schemeB != "https") return false
+            val sameOrigin = a.scheme.equals(b.scheme, ignoreCase = true) &&
+                a.host.equals(b.host, ignoreCase = true) &&
+                effectivePort(a) == effectivePort(b)
+            if (!sameOrigin) return false
+            val basePath = a.path.orEmpty().trimEnd('/')
+            val targetPath = b.path.orEmpty()
+            targetPath.startsWith(basePath)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun effectivePort(uri: Uri): Int {
+        if (uri.port > 0) return uri.port
+        return if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
+    }
+
+    private fun isAuthRoute(): Boolean {
+        val url = webView.url.orEmpty().lowercase(Locale.US)
+        return url.contains("#/login") || url.contains("#/welcome") || url.contains("#/init")
     }
 
     private fun ensureActiveServer() {
@@ -397,6 +469,93 @@ class BrowserController(private val activity: MainActivity) {
         webView.loadUrl(url)
     }
 
+    private fun stageForUrl(url: String): Int {
+        val lower = url.lowercase(Locale.US)
+        return when {
+            lower.contains("#/welcome") -> 1
+            lower.contains("#/login") -> 2
+            else -> 0
+        }
+    }
+
+    private fun loadBaseUrl(url: String, stage: Int = stageForUrl(url)) {
+        cancelBaseWatchdog()
+        loadUrlInternal(url)
+        startBaseWatchdog(stage)
+    }
+
+    private fun startBaseWatchdog(stage: Int) {
+        cancelBaseWatchdog()
+        val base = activeServer?.url?.trimEnd('/') ?: return
+        val token = baseWatchdogToken
+        val runnable = Runnable {
+            if (token != baseWatchdogToken) return@Runnable
+            val current = webView.url.orEmpty()
+            if (!current.startsWith("http://") && !current.startsWith("https://")) return@Runnable
+            if (!isSameServerDocument(current)) return@Runnable
+            checkPageHasContent { hasContent ->
+                if (token != baseWatchdogToken) return@checkPageHasContent
+                if (hasContent) {
+                    baseWatchdog = null
+                    return@checkPageHasContent
+                }
+                when (stage) {
+                    0 -> {
+                        loadUrlInternal("$base/#/welcome")
+                        startBaseWatchdog(1)
+                    }
+                    1 -> {
+                        loadUrlInternal("$base/#/login")
+                        startBaseWatchdog(2)
+                    }
+                    else -> {
+                        failedUrl = base
+                        showErrorPage(
+                            activity.getString(R.string.error_blank_title),
+                            activity.getString(R.string.error_blank_message),
+                            current.ifBlank { base }
+                        )
+                    }
+                }
+            }
+        }
+        baseWatchdog = runnable
+        mainHandler.postDelayed(runnable, BASE_WATCHDOG_DELAY_MS)
+    }
+
+    private fun cancelBaseWatchdog() {
+        baseWatchdogToken++
+        baseWatchdog?.let { mainHandler.removeCallbacks(it) }
+        baseWatchdog = null
+    }
+
+    private fun checkPageHasContent(onResult: (Boolean) -> Unit) {
+        val js = """
+            (function(){
+              try {
+                var body = document.body;
+                if (!body) return false;
+                var text = (body.innerText || '').replace(/\s+/g, '');
+                if (text.length >= 2) return true;
+                if (document.querySelector('input, button, a[href], img, video, canvas')) return true;
+                return false;
+              } catch (e) {
+                return true;
+              }
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js) { raw ->
+            val hasContent = raw?.trim()?.trim('"')?.toBooleanStrictOrNull() ?: false
+            onResult(hasContent)
+        }
+    }
+
+    fun openInitializationPage() {
+        val base = activeServer?.url?.trimEnd('/') ?: return
+        drawerOpen = false
+        loadBaseUrl("$base/#/welcome", 1)
+    }
+
     fun saveServer(id: String?, rawName: String, normalizedUrl: String, note: String): ServerConfig {
         val candidateId = id ?: UUID.randomUUID().toString()
         val existing = servers.firstOrNull { it.id == candidateId }
@@ -419,7 +578,7 @@ class BrowserController(private val activity: MainActivity) {
         activeServerId = config.id
         store.saveActiveId(config.id)
         drawerOpen = false
-        loadUrlInternal(config.url)
+        loadBaseUrl(config.url, 0)
         return list.first { it.id == config.id }
     }
 
@@ -432,7 +591,7 @@ class BrowserController(private val activity: MainActivity) {
         activeServerId = id
         store.saveActiveId(id)
         drawerOpen = false
-        loadUrlInternal(target.url)
+        loadBaseUrl(target.url, 0)
     }
 
     fun setDefaultServer(id: String) {
@@ -453,8 +612,9 @@ class BrowserController(private val activity: MainActivity) {
             activeServerId = next?.id
             store.saveActiveId(activeServerId)
             if (next != null) {
-                loadUrlInternal(next.url)
+                loadBaseUrl(next.url, 0)
             } else {
+                cancelBaseWatchdog()
                 showingErrorPage = false
                 failedUrl = null
                 webView.loadUrl("about:blank")
@@ -471,7 +631,7 @@ class BrowserController(private val activity: MainActivity) {
     fun goHome() {
         val url = activeServer?.url ?: return
         drawerOpen = false
-        loadUrlInternal(url)
+        loadBaseUrl(url, 0)
     }
 
     fun reload() {
@@ -480,7 +640,7 @@ class BrowserController(private val activity: MainActivity) {
 
     fun retry() {
         val url = failedUrl ?: activeServer?.url ?: return
-        loadUrlInternal(url)
+        loadBaseUrl(url, stageForUrl(url))
     }
 
     fun goBack(): Boolean {
@@ -512,6 +672,13 @@ class BrowserController(private val activity: MainActivity) {
     fun changeHandleSide(onRight: Boolean) {
         handleOnRight = onRight
         store.saveHandleOnRight(onRight)
+        activity.updateEdgeGestureExclusion()
+    }
+
+    fun changeHandleHidden(hidden: Boolean) {
+        handleHidden = hidden
+        store.saveHandleHidden(hidden)
+        activity.updateEdgeGestureExclusion()
     }
 
     fun updateHandleFraction(fraction: Float, persist: Boolean) {
@@ -610,11 +777,13 @@ class BrowserController(private val activity: MainActivity) {
     }
 
     private fun showErrorPage(title: String, message: String, detail: String) {
+        cancelBaseWatchdog()
         showingErrorPage = true
         isLoading = false
         canGoBack = false
         applyShellColor(0xFF080B12.toInt())
         val retryLabel = activity.getString(R.string.error_retry)
+        val initLabel = activity.getString(R.string.error_init)
         val serversLabel = activity.getString(R.string.error_servers)
         val tip = activity.getString(R.string.error_tip)
         val safeTitle = TextUtils.htmlEncode(title)
@@ -638,8 +807,8 @@ class BrowserController(private val activity: MainActivity) {
                 h1 { margin: 0 0 10px; font-size: 21px; font-weight: 700; letter-spacing: .2px; }
                 p { margin: 0 0 14px; color: #94A3B8; font-size: 14px; line-height: 1.65; }
                 .detail { margin: 0 0 20px; padding: 10px 12px; border-radius: 12px; background: #0A1020; border: 1px solid #1E2A40; color: #7DD3FC; font-size: 12px; word-break: break-all; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-                .actions { display: flex; gap: 12px; margin-bottom: 18px; }
-                a.btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; min-height: 48px; border-radius: 14px; text-decoration: none; font-size: 15px; font-weight: 600; }
+                .actions { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }
+                a.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; border-radius: 14px; text-decoration: none; font-size: 15px; font-weight: 600; padding: 0 16px; }
                 a.primary { color: #04121A; background: linear-gradient(120deg, #4FE3FF, #7C8CFF); }
                 a.secondary { color: #D6E4FF; background: #17223A; border: 1px solid #2C3D5C; }
                 .tip { margin: 0; font-size: 12px; color: #64748B; }
@@ -660,6 +829,7 @@ class BrowserController(private val activity: MainActivity) {
                 <div class="detail">$safeDetail</div>
                 <div class="actions">
                   <a class="btn primary" href="casapilot://retry">$retryLabel</a>
+                  <a class="btn secondary" href="casapilot://init">$initLabel</a>
                   <a class="btn secondary" href="casapilot://servers">$serversLabel</a>
                 </div>
                 <p class="tip">$safeTip</p>
@@ -695,6 +865,7 @@ class BrowserController(private val activity: MainActivity) {
     }
 
     fun destroy() {
+        cancelBaseWatchdog()
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
         cancelPopupCapture()
@@ -726,6 +897,7 @@ class BrowserController(private val activity: MainActivity) {
 
     companion object {
         const val REQUEST_FILE_CHOOSER = 4101
+        private const val BASE_WATCHDOG_DELAY_MS = 3000L
         private const val ERROR_BASE_URL = "casapilot://error"
         private val COLOR_REGEX =
             Regex("""rgba?\(\s*(\d+)\s*[,\s]\s*(\d+)\s*[,\s]\s*(\d+)(?:\s*[,/]\s*([0-9.]+))?\s*\)""")

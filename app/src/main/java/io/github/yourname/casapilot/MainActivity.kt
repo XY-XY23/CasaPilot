@@ -2,6 +2,7 @@ package io.github.yourname.casapilot
 
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -79,6 +80,13 @@ class MainActivity : ComponentActivity() {
         )
         setContentView(rootContainer)
 
+        composeView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) {
+                updateEdgeGestureExclusion()
+            }
+        }
+        composeView.post { updateEdgeGestureExclusion() }
+
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -148,6 +156,27 @@ class MainActivity : ComponentActivity() {
 
     fun setRootBackground(color: Int) {
         rootContainer.setBackgroundColor(color)
+    }
+
+    fun updateEdgeGestureExclusion() {
+        if (!::composeView.isInitialized) return
+        val width = composeView.width
+        val height = composeView.height
+        if (width <= 0 || height <= 0) return
+        val rects = if (browser.handleHidden) {
+            emptyList()
+        } else {
+            val density = resources.displayMetrics.density
+            val edgeWidth = (EDGE_GESTURE_EXCLUSION_WIDTH_DP * density).toInt().coerceAtLeast(1)
+            val left = if (browser.handleOnRight) (width - edgeWidth).coerceAtLeast(0) else 0
+            listOf(Rect(left, 0, (left + edgeWidth).coerceAtMost(width), height))
+        }
+        ViewCompat.setSystemGestureExclusionRects(composeView, rects)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        composeView.post { updateEdgeGestureExclusion() }
     }
 
     private fun enterFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
@@ -234,5 +263,9 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         browser.destroy()
         super.onDestroy()
+    }
+
+    companion object {
+        private const val EDGE_GESTURE_EXCLUSION_WIDTH_DP = 28f
     }
 }

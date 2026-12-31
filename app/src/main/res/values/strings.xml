@@ -27,6 +27,7 @@
     <string name="action_clear_cache">Clear cache</string>
     <string name="action_ua_desktop">Desktop UA</string>
     <string name="action_ua_mobile">Mobile UA</string>
+    <string name="action_open_init">Re-init / Login page</string>
     <string name="control_center">Control Center</string>
     <string name="server_status">Current server</string>
     <string name="status_online">Online</string>
@@ -44,6 +45,8 @@
     <string name="handle_section">Edge handle</string>
     <string name="handle_left">Left</string>
     <string name="handle_right">Right</string>
+    <string name="hide_handle_title">Hide edge handle (full immersion)</string>
+    <string name="hide_handle_desc">Hides and disables the edge handle and swipe strip. Long-press Back still opens the control center.</string>
     <string name="about_section">About</string>
     <string name="about_text">CasaPilot is an open-source, minimal CasaOS WebView shell.\nBuilt with Kotlin and Jetpack Compose Material 3.\nLicensed under the MIT License.</string>
     <string name="open_source_license">Open source · MIT License · v1.0.0</string>
@@ -62,7 +65,10 @@
     <string name="error_http_message">CasaOS responded with an HTTP error. Check the address, port and reverse proxy settings.</string>
     <string name="error_ssl_title">SSL certificate error</string>
     <string name="error_ssl_message">The certificate is not trusted or has expired. Try http:// or trust the certificate on this device.</string>
+    <string name="error_blank_title">Page is still blank</string>
+    <string name="error_blank_message">CasaPilot tried the root address, the welcome route and the login route but no visible content appeared. The page may be cached, blocked by a proxy, or CasaOS is still starting.</string>
     <string name="error_retry">Retry</string>
-    <string name="error_servers">Servers</string>
+    <string name="error_init">Open init page</string>
+    <string name="error_servers">Change server</string>
     <string name="error_tip">Long-press the system Back key to open the control center at any time.</string>
 </resources>

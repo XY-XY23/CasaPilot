@@ -27,6 +27,7 @@
     <string name="action_clear_cache">清除缓存</string>
     <string name="action_ua_desktop">切换桌面 UA</string>
     <string name="action_ua_mobile">切换移动 UA</string>
+    <string name="action_open_init">重新初始化 / 登录页</string>
     <string name="control_center">控制台</string>
     <string name="server_status">当前服务器</string>
     <string name="status_online">在线</string>
@@ -44,6 +45,8 @@
     <string name="handle_section">边缘把手</string>
     <string name="handle_left">左侧</string>
     <string name="handle_right">右侧</string>
+    <string name="hide_handle_title">隐藏边缘把手（完全沉浸）</string>
+    <string name="hide_handle_desc">开启后把手与边缘滑动条完全不可见且不响应触摸；仍可长按系统返回键呼出控制台。</string>
     <string name="about_section">关于</string>
     <string name="about_text">CasaPilot 是一个开源、极简的 CasaOS WebView 封装应用。\n基于 Kotlin 与 Jetpack Compose Material 3 构建。\n采用 MIT 开源许可证。</string>
     <string name="open_source_license">开源 · MIT License · v1.0.0</string>
@@ -62,7 +65,10 @@
     <string name="error_http_message">CasaOS 返回了 HTTP 错误，请检查地址、端口或反向代理配置。</string>
     <string name="error_ssl_title">SSL 证书错误</string>
     <string name="error_ssl_message">服务器证书不受信任或已过期。可改用 http:// 地址，或在系统中信任对应证书。</string>
+    <string name="error_blank_title">页面仍然是空白</string>
+    <string name="error_blank_message">CasaPilot 已依次尝试根地址、欢迎/初始化路由与登录路由，但页面始终没有出现可见内容。可能是旧缓存、反向代理拦截，或 CasaOS 尚未启动完成。</string>
     <string name="error_retry">重试</string>
-    <string name="error_servers">切换服务器</string>
+    <string name="error_init">打开初始化页</string>
+    <string name="error_servers">修改服务器地址</string>
     <string name="error_tip">随时长按系统返回键可打开控制台。</string>
 </resources>

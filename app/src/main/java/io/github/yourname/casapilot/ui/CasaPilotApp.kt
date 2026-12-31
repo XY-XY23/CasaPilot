@@ -2,6 +2,7 @@
 
 package io.github.yourname.casapilot.ui
 
+import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -16,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -60,6 +62,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Wifi
@@ -77,6 +80,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -84,6 +88,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,7 +101,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -118,6 +125,7 @@ import io.github.yourname.casapilot.data.normalizeServerUrl
 import io.github.yourname.casapilot.data.probeServer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @Composable
 fun CasaPilotApp(controller: BrowserController) {
@@ -150,7 +158,12 @@ fun CasaPilotApp(controller: BrowserController) {
         if (controller.servers.isEmpty()) {
             OnboardingScreen(controller = controller)
         } else {
-            EdgeHandle(controller = controller)
+            if (!controller.handleHidden) {
+                if (!controller.drawerOpen) {
+                    EdgeSwipeCatcher(controller = controller)
+                }
+                EdgeHandle(controller = controller)
+            }
             DrawerOverlay(
                 controller = controller,
                 onEditServer = { server ->
@@ -569,6 +582,55 @@ private fun AddressChips(
 }
 
 @Composable
+private fun EdgeSwipeCatcher(controller: BrowserController) {
+    val onRight = controller.handleOnRight
+    val density = LocalDensity.current
+    val touchSlop = with(density) { 10.dp.toPx() }
+    val openThreshold = with(density) { 34.dp.toPx() }
+    var downX by remember { mutableFloatStateOf(0f) }
+    var downY by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
+
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .align(if (onRight) Alignment.CenterEnd else Alignment.CenterStart)
+                .fillMaxHeight()
+                .width(22.dp)
+                .pointerInteropFilter { event ->
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            downX = event.rawX
+                            downY = event.rawY
+                            dragging = false
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = event.rawX - downX
+                            val dy = event.rawY - downY
+                            val inward = if (onRight) -dx else dx
+                            if (!dragging && inward > touchSlop && abs(inward) > abs(dy)) {
+                                dragging = true
+                            }
+                            if (dragging && inward >= openThreshold) {
+                                dragging = false
+                                controller.drawerOpen = true
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP,
+                        MotionEvent.ACTION_CANCEL -> {
+                            dragging = false
+                            true
+                        }
+                        else -> true
+                    }
+                }
+        )
+    }
+}
+
+@Composable
 private fun EdgeHandle(controller: BrowserController) {
     var interacting by remember { mutableStateOf(false) }
     var idle by remember { mutableStateOf(true) }
@@ -682,6 +744,14 @@ private fun DrawerOverlay(
     val screenWidth = LocalConfiguration.current.screenWidthDp.dp
     val drawerWidth = minOf(screenWidth * 0.88f, 380.dp)
     val onRight = controller.handleOnRight
+    val density = LocalDensity.current
+    val closeThresholdPx = with(density) { 72.dp.toPx() }
+    val drawerWidthPx = with(density) { drawerWidth.toPx() }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(controller.drawerOpen) {
+        if (!controller.drawerOpen) dragOffset = 0f
+    }
 
     BackHandler(enabled = controller.drawerOpen) {
         controller.drawerOpen = false
@@ -715,7 +785,32 @@ private fun DrawerOverlay(
             Surface(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .width(drawerWidth),
+                    .width(drawerWidth)
+                    .graphicsLayer { translationX = dragOffset }
+                    .pointerInput(onRight, closeThresholdPx, drawerWidthPx) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragOffset = 0f },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val next = dragOffset + dragAmount
+                                dragOffset = if (onRight) {
+                                    next.coerceIn(-drawerWidthPx, 24f)
+                                } else {
+                                    next.coerceIn(-24f, drawerWidthPx)
+                                }
+                            },
+                            onDragEnd = {
+                                val closing = if (onRight) {
+                                    dragOffset <= -closeThresholdPx
+                                } else {
+                                    dragOffset >= closeThresholdPx
+                                }
+                                if (closing) controller.drawerOpen = false
+                                dragOffset = 0f
+                            },
+                            onDragCancel = { dragOffset = 0f }
+                        )
+                    },
                 shape = if (onRight) {
                     RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
                 } else {
@@ -922,6 +1017,12 @@ private fun DrawerContent(
         }
         Spacer(Modifier.height(10.dp))
         QuickAction(
+            icon = Icons.Outlined.Settings,
+            label = stringResource(R.string.action_open_init),
+            modifier = Modifier.fillMaxWidth()
+        ) { controller.openInitializationPage() }
+        Spacer(Modifier.height(10.dp))
+        QuickAction(
             icon = Icons.Outlined.Language,
             label = stringResource(
                 if (controller.desktopUa) R.string.action_ua_mobile else R.string.action_ua_desktop
@@ -995,13 +1096,49 @@ private fun DrawerContent(
             FilterChip(
                 selected = !controller.handleOnRight,
                 onClick = { controller.changeHandleSide(false) },
+                enabled = !controller.handleHidden,
                 label = { Text(stringResource(R.string.handle_left)) }
             )
             FilterChip(
                 selected = controller.handleOnRight,
                 onClick = { controller.changeHandleSide(true) },
+                enabled = !controller.handleHidden,
                 label = { Text(stringResource(R.string.handle_right)) }
             )
+        }
+        Spacer(Modifier.height(10.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.hide_handle_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.hide_handle_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 17.sp
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = controller.handleHidden,
+                    onCheckedChange = { controller.changeHandleHidden(it) }
+                )
+            }
         }
 
         Spacer(Modifier.height(24.dp))
