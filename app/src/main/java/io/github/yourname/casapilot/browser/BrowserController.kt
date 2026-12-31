@@ -1435,12 +1435,37 @@ class BrowserController(private val activity: MainActivity) {
                   if (!h) return;
                   var app = document.getElementById('app');
                   if (!app) return;
+                  var setImp = window.__casapilotSetImp;
                   if (window.scrollY || window.scrollX || root.scrollTop) {
                     window.scrollTo(0, 0);
                   }
+                  // The phone's WebView paints CasaOS's fixed wallpaper layer (#background)
+                  // ABOVE the dashboard even when .out-container has a higher z-index (the
+                  // centre hit-test lands on the wallpaper, and it is the only layer the
+                  // user ever sees; the login box, top bar and all app cards have been
+                  // hidden behind it since v1.1). Flatten the wallpaper onto #app itself
+                  // (a parent's own background always paints behind its children) and take
+                  // the separate wallpaper layer out of painting and hit-testing entirely.
+                  var bgEl = document.getElementById('background');
+                  if (bgEl) {
+                    try {
+                      var bi = '';
+                      try { bi = getComputedStyle(bgEl).backgroundImage || ''; } catch (_) {}
+                      if (bi && bi !== 'none') {
+                        if (app.style.backgroundImage !== bi) {
+                          app.style.setProperty('background-image', bi, 'important');
+                        }
+                        setImp(app, 'background-size', 'cover');
+                        setImp(app, 'background-position', 'center center');
+                        setImp(app, 'background-repeat', 'no-repeat');
+                      }
+                      setImp(bgEl, 'display', 'none');
+                      var bgp = bgEl.parentElement;
+                      if (bgp && bgp !== app) setImp(bgp, 'pointer-events', 'none');
+                    } catch (_) {}
+                  }
                   var out = document.querySelector('#app .out-container');
                   if (!out) return;
-                  var setImp = window.__casapilotSetImp;
                   var top = null, contents = null, kids = out.children;
                   for (var i = 0; i < kids.length; i++) {
                     var k = kids[i];
@@ -1539,7 +1564,7 @@ class BrowserController(private val activity: MainActivity) {
               if (!document.getElementById('casapilot-style')) {
                 var style = document.createElement('style');
                 style.id = 'casapilot-style';
-                style.textContent = 'html,body{box-sizing:border-box;height:100% !important;min-height:100% !important;margin:0 !important;padding:0 !important;overflow:hidden !important;}#app{--vh:var(--casapilot-vh,1vh) !important;height:var(--casapilot-app-height,100vh) !important;min-height:var(--casapilot-app-height,100vh) !important;width:100vw !important;position:relative !important;isolation:isolate !important;z-index:0 !important;}#app #background{z-index:-1 !important;}#app .out-container{position:relative !important;z-index:1 !important;}#app .out-container > .top-bar{animation:none !important;opacity:1 !important;transform:none !important;visibility:visible !important;}#app .out-container > .contents{height:calc(var(--casapilot-app-height,100vh) - 44px) !important;max-height:calc(var(--casapilot-app-height,100vh) - 44px) !important;opacity:1 !important;visibility:visible !important;}';
+                style.textContent = 'html,body{box-sizing:border-box;height:100% !important;min-height:100% !important;margin:0 !important;padding:0 !important;overflow:hidden !important;}#app{--vh:var(--casapilot-vh,1vh) !important;height:var(--casapilot-app-height,100vh) !important;min-height:var(--casapilot-app-height,100vh) !important;width:100vw !important;position:relative !important;isolation:isolate !important;z-index:0 !important;background-size:cover !important;background-position:center center !important;background-repeat:no-repeat !important;}#app #background{display:none !important;}#app .out-container{position:relative !important;z-index:1 !important;}#app .out-container > .top-bar{animation:none !important;opacity:1 !important;transform:none !important;visibility:visible !important;}#app .out-container > .contents{height:calc(var(--casapilot-app-height,100vh) - 44px) !important;max-height:calc(var(--casapilot-app-height,100vh) - 44px) !important;opacity:1 !important;visibility:visible !important;}';
                 (document.head || root).appendChild(style);
               }
               window.__casapilotEnforceLayout();
@@ -1742,9 +1767,27 @@ class BrowserController(private val activity: MainActivity) {
                     var ccs = getComputedStyle(contEl);
                     g += ' contH=' + ccs.height + ' contOv=' + ccs.overflowY + ' contDisp=' + ccs.display;
                   }
+                  var desc = function(el){
+                    if (!el) return '-';
+                    var t = el.tagName.toLowerCase();
+                    if (el.id) t += '#' + el.id;
+                    var cls = String(el.className || '').split(' ').filter(function(c){ return !!c; }).slice(0, 2);
+                    if (cls.length) t += '.' + cls.join('.');
+                    if (!el.id && !cls.length && el.attributes) {
+                      for (var ai = 0; ai < el.attributes.length; ai++) {
+                        if (el.attributes[ai].name.indexOf('data-v-') === 0) { t += '[' + el.attributes[ai].name.slice(0, 13) + ']'; break; }
+                      }
+                    }
+                    return t;
+                  };
                   var ex = Math.round((window.innerWidth || 360) / 2), ey = Math.round((window.innerHeight || 744) * 0.62);
-                  var e1 = document.elementFromPoint(ex, ey);
-                  g += ' efp=' + (e1 ? (e1.tagName.toLowerCase() + '.' + String(e1.className || '').split(' ').slice(0, 2).join('.')) : '-');
+                  var hits = [];
+                  try { hits = document.elementsFromPoint(ex, ey) || []; } catch (_) {}
+                  var e1 = hits.length ? hits[0] : document.elementFromPoint(ex, ey);
+                  g += ' efp=' + desc(e1);
+                  g += ' hits=' + hits.slice(0, 3).map(desc).join('>');
+                  var bgNow = document.getElementById('background');
+                  g += ' bg=' + (bgNow ? (getComputedStyle(bgNow).display + '/' + getComputedStyle(bgNow).zIndex) : 'na');
                   if (cardEl) {
                     var cr = cardEl.getBoundingClientRect();
                     var ccs2 = getComputedStyle(cardEl);
