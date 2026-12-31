@@ -509,7 +509,7 @@ class BrowserController(private val activity: MainActivity) {
         pushInsetsToPage()
     }
 
-    fun setHandleOnRight(onRight: Boolean) {
+    fun changeHandleSide(onRight: Boolean) {
         handleOnRight = onRight
         store.saveHandleOnRight(onRight)
     }

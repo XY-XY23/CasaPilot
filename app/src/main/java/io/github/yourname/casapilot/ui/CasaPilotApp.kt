@@ -994,12 +994,12 @@ private fun DrawerContent(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             FilterChip(
                 selected = !controller.handleOnRight,
-                onClick = { controller.setHandleOnRight(false) },
+                onClick = { controller.changeHandleSide(false) },
                 label = { Text(stringResource(R.string.handle_left)) }
             )
             FilterChip(
                 selected = controller.handleOnRight,
-                onClick = { controller.setHandleOnRight(true) },
+                onClick = { controller.changeHandleSide(true) },
                 label = { Text(stringResource(R.string.handle_right)) }
             )
         }
