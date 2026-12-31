@@ -1293,7 +1293,7 @@ class BrowserController(private val activity: MainActivity) {
                 // Already inside the living CasaOS single-page app: just route back to the
                 // home view. Reloading the dashboard here forced a whole native login again.
                 clearErrorState()
-                navigateHash("", 0)
+                if (!current.endsWith("#/")) navigateHash("", 0)
             } else {
                 // Same-server non-SPA document (raw file/API page): reload the dashboard
                 // without forcing the auto-login overlay.
@@ -1480,39 +1480,104 @@ class BrowserController(private val activity: MainActivity) {
     }
 
     /**
-     * Third-party web apps opened from dashboard cards (Emby on :8096, etc.).
+     * Third-party web apps opened from dashboard cards (Emby on :8096, EmbyX on :8090, ...).
      *
-     * On this phone's WebView (vivo V2403A, Android 16, WebView 159) the initial containing
-     * block reports 0 height inside our WebView: `100vh`/`100dvh` resolve to 0px,
+     * On this phone's WebView (vivo V2403A, Android 16, WebView 159) the viewport HEIGHT is
+     * reported as 0 to CSS: `100vh`/`100dvh`/`100svh`/`100lvh`/`vmin` resolve to 0px,
      * `html{height:100%}` resolves to 0px and absolutely positioned children with
-     * `top:0;bottom:0` collapse to 0 height — while Chrome on the same phone is unaffected.
-     * CasaOS pages carry their own px-based layout overrides (see injectBootstrap); ordinary
-     * sites like Emby rely on standard viewport sizing, so recreate the missing containing
-     * block in pixels: root height = window.innerHeight and body as a positioned block at
-     * least one viewport tall. (Verified live on the phone: Emby's login page renders once
-     * these two styles are applied.)
+     * `top:0;bottom:0` collapse to 0 height — while `vw` and `window.innerHeight` (744) are
+     * fine, and Chrome on the same phone is unaffected. CasaOS pages carry their own px-based
+     * layout overrides (see injectBootstrap); ordinary sites rely on standard viewport
+     * sizing, so this shim recreates it:
+     *   1. root height = window.innerHeight px (important), body position:relative and
+     *      min-height = innerHeight px, so `height:100%` chains and absolute fills work
+     *      (verified live: Emby's login page renders).
+     *   2. Every stylesheet rule's declarations that use vh/dvh/svh/lvh/vmin are rewritten
+     *      to `calc(N * var(--casapilot-vh))` (a pixel CSS variable kept in sync with
+     *      innerHeight), because viewport-height units are dead in this WebView (verified
+     *      live: EmbyX's `.slide-container{height:100dvh}` collapsed the whole app to a
+     *      black screen). Selectors are never touched, stylesheets added later by SPAs are
+     *      picked up through a MutationObserver and the 1s tick.
      */
     private fun injectThirdPartyViewportFix() {
         val js = """
             (function(){
               var root = document.documentElement;
               if (!root) return;
+              var seenSheets = window.__casapilotSeenSheets || (window.__casapilotSeenSheets = new WeakSet());
+              var TEST_RE = /(^|[^\w.\-])-?\d*\.?\d+(?:dvh|svh|lvh|vh|vmin)(?![\w-])/;
+              var UNIT_RE = /(^|[^\w.\-])(-?)(\d*\.?\d+)(dvh|svh|lvh|vh|vmin)(?![\w-])/g;
+              function rewriteText(text){
+                if (!text || !TEST_RE.test(text)) return null;
+                var out = text.replace(UNIT_RE, function(m, pre, sign, num, unit){
+                  var v = unit === 'vmin' ? '--casapilot-vmin' : '--casapilot-vh';
+                  return pre + 'calc(' + (sign || '') + num + ' * var(' + v + ', 1px))';
+                });
+                return out === text ? null : out;
+              }
+              function rewriteRules(rules){
+                if (!rules) return;
+                for (var i = 0; i < rules.length; i++) {
+                  var r = rules[i];
+                  try {
+                    if (r.style && r.style.cssText && TEST_RE.test(r.style.cssText)) {
+                      var out = rewriteText(r.style.cssText);
+                      if (out) r.style.cssText = out;
+                    }
+                  } catch (e) {}
+                  try {
+                    if (r.cssRules && r.cssRules.length) rewriteRules(r.cssRules);
+                  } catch (e) {}
+                }
+              }
+              function rewriteSheet(sheet){
+                if (!sheet || seenSheets.has(sheet)) return;
+                seenSheets.add(sheet);
+                try { rewriteRules(sheet.cssRules); } catch (e) {}
+              }
+              function scanSheets(){
+                try {
+                  var list = document.styleSheets;
+                  for (var i = 0; i < list.length; i++) rewriteSheet(list[i]);
+                } catch (e) {}
+              }
+              function scanNode(n){
+                if (!n || n.nodeType !== 1) return;
+                try {
+                  if (n.tagName === 'STYLE' || (n.tagName === 'LINK' && n.rel && n.rel.indexOf('stylesheet') >= 0)) {
+                    if (n.sheet) rewriteSheet(n.sheet);
+                    if (n.tagName === 'LINK') n.addEventListener('load', function(){ rewriteSheet(this.sheet); });
+                    return;
+                  }
+                  if (n.querySelectorAll) {
+                    var st = n.querySelectorAll('style,link[rel~="stylesheet"]');
+                    for (var i = 0; i < st.length; i++) {
+                      if (st[i].sheet) rewriteSheet(st[i].sheet);
+                    }
+                  }
+                } catch (e) {}
+              }
               function apply(){
                 try {
+                  var w = window.innerWidth || 0;
                   var h = window.innerHeight || 0;
                   if (h < 1) return;
+                  root.style.setProperty('--casapilot-vh', (h / 100) + 'px');
+                  root.style.setProperty('--casapilot-vmin', (Math.min(w || h, h) / 100) + 'px');
                   var body = document.body;
-                  if (!body) return;
-                  var px = h + 'px';
-                  if (root.style.getPropertyValue('height') !== px || root.style.getPropertyPriority('height') !== 'important') {
-                    root.style.setProperty('height', px, 'important');
+                  if (body) {
+                    var px = h + 'px';
+                    if (root.style.getPropertyValue('height') !== px || root.style.getPropertyPriority('height') !== 'important') {
+                      root.style.setProperty('height', px, 'important');
+                    }
+                    if (getComputedStyle(body).position === 'static') {
+                      body.style.setProperty('position', 'relative');
+                    }
+                    if (body.style.getPropertyValue('min-height') !== px) {
+                      body.style.setProperty('min-height', px);
+                    }
                   }
-                  if (getComputedStyle(body).position === 'static') {
-                    body.style.setProperty('position', 'relative');
-                  }
-                  if (body.style.getPropertyValue('min-height') !== px) {
-                    body.style.setProperty('min-height', px);
-                  }
+                  scanSheets();
                 } catch (e) {}
               }
               window.__casapilotViewportFix = apply;
@@ -1521,6 +1586,23 @@ class BrowserController(private val activity: MainActivity) {
                 window.__casapilotViewportFixBound = true;
                 window.addEventListener('resize', apply, {passive: true});
                 window.addEventListener('orientationchange', function(){ setTimeout(apply, 250); }, {passive: true});
+                if (window.MutationObserver) {
+                  try {
+                    var mo = new MutationObserver(function(muts){
+                      for (var i = 0; i < muts.length; i++) {
+                        var rec = muts[i];
+                        if (rec.target && rec.target.nodeType === 1 && rec.target.tagName === 'STYLE') {
+                          if (rec.target.sheet) seenSheets.delete(rec.target.sheet);
+                          rewriteSheet(rec.target.sheet);
+                          continue;
+                        }
+                        var added = rec.addedNodes;
+                        for (var j = 0; j < added.length; j++) scanNode(added[j]);
+                      }
+                    });
+                    mo.observe(root, {childList: true, subtree: true});
+                  } catch (e) {}
+                }
                 window.__casapilotViewportFixTimer = setInterval(apply, 1000);
               }
             })();
