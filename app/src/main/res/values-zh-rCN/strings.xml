@@ -58,7 +58,7 @@
     <string name="hide_handle_desc">开启后把手与边缘滑动条完全不可见且不响应触摸；仍可长按系统返回键呼出控制台。</string>
     <string name="about_section">关于</string>
     <string name="about_text">CasaPilot 是一个开源、极简的 CasaOS WebView 封装应用。\n基于 Kotlin 与 Jetpack Compose Material 3 构建。\n采用 MIT 开源许可证。</string>
-    <string name="open_source_license">开源 · MIT License · v1.1.1</string>
+    <string name="open_source_license">开源 · MIT License · v1.2.0</string>
     <string name="toast_cache_cleared">已清除 WebView 缓存</string>
     <string name="toast_ua_desktop">已切换为桌面 User-Agent</string>
     <string name="toast_ua_mobile">已切换为移动 User-Agent</string>
@@ -77,8 +77,17 @@
     <string name="error_ssl_title">SSL 证书错误</string>
     <string name="error_ssl_message">服务器证书不受信任或已过期。可改用 http:// 地址，或在系统中信任对应证书。</string>
     <string name="error_blank_title">页面仍然是空白</string>
-    <string name="error_blank_message">CasaPilot 已依次尝试根地址、欢迎/初始化路由与登录路由，但页面始终没有出现可见内容。可能是旧缓存、反向代理拦截，或 CasaOS 尚未启动完成。</string>
+    <string name="error_blank_message">CasaPilot 已依次尝试根地址、欢迎/初始化路由与登录路由，但页面始终没有出现可见内容。下方诊断信息会显示当前版本、URL、页面高度与 JS 报错，可截图反馈。</string>
     <string name="error_login_title">自动登录失败</string>
+    <string name="login_overlay_title">登录 CasaOS</string>
+    <string name="login_busy_auto">正在登录 %1$s…</string>
+    <string name="login_busy_entering">登录成功，正在进入 CasaOS…</string>
+    <string name="login_error_empty">请输入用户名和密码</string>
+    <string name="login_blank_hint">CasaOS 网页登录页没有正常显示。请直接在这里输入用户名和密码，CasaPilot 会调用官方登录接口并把登录态写入面板。</string>
+    <string name="login_action">登录并进入</string>
+    <string name="login_retry">重试</string>
+    <string name="login_use_web">改用网页登录</string>
+    <string name="diagnostics_title">页面诊断（截图反馈用）</string>
     <string name="error_retry">重试</string>
     <string name="error_init">打开初始化页</string>
     <string name="error_servers">修改服务器地址</string>

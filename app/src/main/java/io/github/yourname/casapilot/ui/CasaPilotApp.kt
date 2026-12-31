@@ -124,6 +124,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import io.github.yourname.casapilot.BuildConfig
 import io.github.yourname.casapilot.R
 import io.github.yourname.casapilot.browser.BrowserController
 import io.github.yourname.casapilot.browser.PageError
@@ -166,6 +167,16 @@ fun CasaPilotApp(controller: BrowserController) {
         if (controller.servers.isEmpty()) {
             OnboardingScreen(controller = controller)
         } else {
+            if (controller.pageError == null &&
+                controller.activeServer != null &&
+                !controller.handleHidden &&
+                !controller.loginOverlayVisible
+            ) {
+                if (!controller.drawerOpen) {
+                    EdgeSwipeCatcher(controller = controller)
+                }
+                EdgeHandle(controller = controller)
+            }
             controller.pageError?.let { error ->
                 ErrorOverlay(
                     error = error,
@@ -177,11 +188,14 @@ fun CasaPilotApp(controller: BrowserController) {
                     }
                 )
             }
-            if (controller.pageError == null && !controller.handleHidden) {
-                if (!controller.drawerOpen) {
-                    EdgeSwipeCatcher(controller = controller)
-                }
-                EdgeHandle(controller = controller)
+            if (controller.loginOverlayVisible && controller.activeServer != null) {
+                LoginOverlay(
+                    controller = controller,
+                    onModifyServer = {
+                        editingServer = controller.activeServer
+                        showEditor = editingServer != null
+                    }
+                )
             }
             DrawerOverlay(
                 controller = controller,
@@ -245,6 +259,10 @@ private fun ErrorOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF080B12))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {}
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 22.dp, vertical = 24.dp),
         contentAlignment = Alignment.Center
@@ -305,7 +323,7 @@ private fun ErrorOverlay(
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF7DD3FC),
                             textAlign = TextAlign.Center,
-                            maxLines = 5,
+                            maxLines = 8,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -353,6 +371,308 @@ private fun ErrorOverlay(
                     color = Color(0xFF64748B),
                     textAlign = TextAlign.Center
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoginOverlay(
+    controller: BrowserController,
+    onModifyServer: () -> Unit
+) {
+    val server = controller.activeServer
+    var username by remember(server?.id) { mutableStateOf(server?.username ?: "") }
+    var password by remember(server?.id) { mutableStateOf(server?.password ?: "") }
+    var showPassword by remember(server?.id) { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF060A12),
+                        Color(0xFF0D1A30),
+                        Color(0xFF080B12)
+                    )
+                )
+            )
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {}
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 20.dp, vertical = 22.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (controller.loginBusy) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 440.dp),
+                shape = RoundedCornerShape(26.dp),
+                color = Color(0xFF111A2C),
+                border = BorderStroke(1.dp, Color(0xFF24314A))
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 30.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(38.dp),
+                        strokeWidth = 3.dp,
+                        color = Color(0xFF7DD3FC)
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        text = controller.loginMessage.ifBlank {
+                            stringResource(R.string.login_overlay_title)
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFEAF3FF),
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = server?.url ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFF9FB0CC),
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF64748B)
+                    )
+                }
+            }
+        } else {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 460.dp),
+                shape = RoundedCornerShape(26.dp),
+                color = Color(0xFF111A2C),
+                border = BorderStroke(1.dp, Color(0xFF24314A))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 22.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(Color(0xFF17223A)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = Color(0xFF7DD3FC),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.login_overlay_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFEAF3FF)
+                            )
+                            Text(
+                                text = server?.url ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF9FB0CC),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.server_username_label)) },
+                        leadingIcon = { Icon(Icons.Outlined.Person, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(stringResource(R.string.server_password_label)) },
+                        leadingIcon = { Icon(Icons.Outlined.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) {
+                                        Icons.Outlined.VisibilityOff
+                                    } else {
+                                        Icons.Outlined.Visibility
+                                    },
+                                    contentDescription = stringResource(
+                                        if (showPassword) R.string.hide_password else R.string.show_password
+                                    )
+                                )
+                            }
+                        },
+                        visualTransformation = if (showPassword) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        )
+                    )
+                    val err = controller.loginError
+                    if (!err.isNullOrBlank()) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF2A1620),
+                            border = BorderStroke(1.dp, Color(0xFF5B2A3A))
+                        ) {
+                            Text(
+                                text = err,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFFB4C2),
+                                lineHeight = 18.sp
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Button(
+                        onClick = { controller.submitNativeLogin(username, password) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(15.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.login_action),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { controller.retryFromOverlay() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp),
+                            shape = RoundedCornerShape(13.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.login_retry),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { controller.hideLoginOverlayForWebLogin() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp),
+                            shape = RoundedCornerShape(13.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.login_use_web),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { controller.openInitializationPage() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp),
+                            shape = RoundedCornerShape(13.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.error_init),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onModifyServer,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp),
+                            shape = RoundedCornerShape(13.dp),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.error_servers),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                    if (controller.diagnosticSummary.isNotBlank()) {
+                        Spacer(Modifier.height(14.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF0A1020),
+                            border = BorderStroke(1.dp, Color(0xFF1E2A40))
+                        ) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                Text(
+                                    text = stringResource(R.string.diagnostics_title),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF94A3B8)
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = controller.diagnosticSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFF7DD3FC),
+                                    lineHeight = 17.sp
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -815,46 +1135,30 @@ private fun AddressChips(
 private fun EdgeSwipeCatcher(controller: BrowserController) {
     val onRight = controller.handleOnRight
     val density = LocalDensity.current
-    val touchSlop = with(density) { 10.dp.toPx() }
-    val openThreshold = with(density) { 34.dp.toPx() }
-    var downX by remember { mutableFloatStateOf(0f) }
-    var downY by remember { mutableFloatStateOf(0f) }
-    var dragging by remember { mutableStateOf(false) }
+    val openThreshold = with(density) { 28.dp.toPx() }
+    var inwardTotal by remember { mutableFloatStateOf(0f) }
 
     Box(Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
                 .align(if (onRight) Alignment.CenterEnd else Alignment.CenterStart)
                 .fillMaxHeight()
-                .width(22.dp)
-                .pointerInteropFilter { event ->
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
-                            downX = event.rawX
-                            downY = event.rawY
-                            dragging = false
-                            true
-                        }
-                        MotionEvent.ACTION_MOVE -> {
-                            val dx = event.rawX - downX
-                            val dy = event.rawY - downY
-                            val inward = if (onRight) -dx else dx
-                            if (!dragging && inward > touchSlop && abs(inward) > abs(dy)) {
-                                dragging = true
-                            }
-                            if (dragging && inward >= openThreshold) {
-                                dragging = false
+                .width(24.dp)
+                .pointerInput(onRight, openThreshold) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { inwardTotal = 0f },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            val inward = if (onRight) -dragAmount else dragAmount
+                            inwardTotal += inward
+                            if (inwardTotal >= openThreshold) {
+                                inwardTotal = 0f
                                 controller.drawerOpen = true
                             }
-                            true
-                        }
-                        MotionEvent.ACTION_UP,
-                        MotionEvent.ACTION_CANCEL -> {
-                            dragging = false
-                            true
-                        }
-                        else -> true
-                    }
+                        },
+                        onDragEnd = { inwardTotal = 0f },
+                        onDragCancel = { inwardTotal = 0f }
+                    )
                 }
         )
     }
@@ -1101,7 +1405,7 @@ private fun DrawerContent(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = stringResource(R.string.app_name) + " · v1.1.1",
+                    text = stringResource(R.string.app_name) + " · v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1367,6 +1671,30 @@ private fun DrawerContent(
                 Switch(
                     checked = controller.handleHidden,
                     onCheckedChange = { controller.changeHandleHidden(it) }
+                )
+            }
+        }
+
+        if (controller.diagnosticSummary.isNotBlank()) {
+            Spacer(Modifier.height(24.dp))
+            Text(
+                text = stringResource(R.string.diagnostics_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xFF0A1020),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Text(
+                    text = controller.diagnosticSummary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xFF7DD3FC),
+                    lineHeight = 18.sp
                 )
             }
         }

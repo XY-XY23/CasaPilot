@@ -12,13 +12,27 @@ android {
         applicationId = "io.github.yourname.casapilot"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.2.0"
+    }
+
+    signingConfigs {
+        create("casapilot") {
+            storeFile = file("casapilot-signing.p12")
+            storePassword = "casapilot"
+            keyAlias = "casapilot"
+            keyPassword = "casapilot"
+            storeType = "PKCS12"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("casapilot")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("casapilot")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

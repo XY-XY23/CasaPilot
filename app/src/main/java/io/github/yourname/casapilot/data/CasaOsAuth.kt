@@ -25,7 +25,33 @@ sealed class LoginOutcome {
 
 object CasaOsAuth {
 
-    private const val USER_AGENT = "CasaPilot/1.1"
+    private const val USER_AGENT = "CasaPilot/1.2.0"
+
+    /**
+     * Fetches GET /v1/users/status through the native HTTP stack so WebView's router guard
+     * never hangs waiting for this request. Returns the raw JSON body, or null on failure.
+     */
+    fun fetchUserStatusRaw(statusUrl: String): String? {
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = URL(statusUrl).openConnection() as HttpURLConnection
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 3500
+            connection.readTimeout = 3500
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("User-Agent", USER_AGENT)
+            val code = connection.responseCode
+            if (code !in 200..299) return null
+            val body = readText(connection.inputStream)
+            body.ifBlank { null }
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
+    }
 
     suspend fun login(baseUrl: String, username: String, password: String): LoginOutcome =
         withContext(Dispatchers.IO) {

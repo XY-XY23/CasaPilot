@@ -11,8 +11,8 @@ import android.net.http.SslError
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.os.Message
 import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.JavascriptInterface
@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import io.github.yourname.casapilot.BuildConfig
 import io.github.yourname.casapilot.MainActivity
 import io.github.yourname.casapilot.R
 import io.github.yourname.casapilot.data.CasaOsAuth
@@ -46,6 +47,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.util.Locale
 import java.util.UUID
 
@@ -54,6 +56,34 @@ data class PageError(
     val message: String,
     val detail: String
 )
+
+data class PageProbe(
+    val url: String,
+    val hash: String,
+    val innerHeight: Int,
+    val appWidth: Int,
+    val appHeight: Int,
+    val textLen: Int,
+    val textSample: String,
+    val hasPasswordInput: Boolean,
+    val hasVisibleInput: Boolean,
+    val hasVisibleButton: Boolean,
+    val hasLoginPanel: Boolean,
+    val readyState: String,
+    val lastError: String
+) {
+    val looksLikeLogin: Boolean
+        get() = hasPasswordInput || hasLoginPanel
+
+    /** Wallpaper-only shell has no text, no visible inputs and no buttons. */
+    val hasUsableContent: Boolean
+        get() = looksLikeLogin ||
+            (textLen >= 6 && appHeight >= 80) ||
+            (hasVisibleInput && hasVisibleButton)
+
+    val looksLikeDashboard: Boolean
+        get() = !looksLikeLogin && textLen >= 12 && appHeight >= 120
+}
 
 class BrowserController(private val activity: MainActivity) {
 
@@ -105,6 +135,22 @@ class BrowserController(private val activity: MainActivity) {
     var pageError by mutableStateOf<PageError?>(null)
         private set
 
+    /** Native login card shown when auto sign-in is running/failed or the web login page is blank. */
+    var loginOverlayVisible by mutableStateOf(false)
+        private set
+
+    var loginBusy by mutableStateOf(false)
+        private set
+
+    var loginMessage by mutableStateOf("")
+        private set
+
+    var loginError by mutableStateOf<String?>(null)
+        private set
+
+    var diagnosticSummary by mutableStateOf("")
+        private set
+
     var onShowCustomView: ((View, WebChromeClient.CustomViewCallback) -> Unit)? = null
     var onHideCustomView: (() -> Unit)? = null
 
@@ -116,7 +162,6 @@ class BrowserController(private val activity: MainActivity) {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
-    private var popupCaptureView: WebView? = null
     private var failedUrl: String? = null
     private var fullscreenVideo = false
     private var insetTop = 0f
@@ -124,6 +169,7 @@ class BrowserController(private val activity: MainActivity) {
     private var insetLeft = 0f
     private var insetRight = 0f
     private var lastShellArgb = 0xFF080B12.toInt()
+    private var lastJsError: String = ""
     private val mainHandler = Handler(Looper.getMainLooper())
     private var baseWatchdog: Runnable? = null
     private var baseWatchdogToken = 0
@@ -179,7 +225,9 @@ class BrowserController(private val activity: MainActivity) {
             useWideViewPort = true
             loadWithOverviewMode = true
             javaScriptCanOpenWindowsAutomatically = true
-            setSupportMultipleWindows(true)
+            // Let target="_blank" / window.open follow the default single-WebView behavior.
+            // Intercepting every popup in onCreateWindow could swallow CasaOS auth redirects.
+            setSupportMultipleWindows(false)
             allowFileAccess = true
             allowContentAccess = true
             builtInZoomControls = false
@@ -187,7 +235,7 @@ class BrowserController(private val activity: MainActivity) {
             cacheMode = WebSettings.LOAD_NO_CACHE
         }
         val baseUa = webView.settings.userAgentString ?: "Mozilla/5.0 (Linux; Android)"
-        mobileUserAgent = "$baseUa CasaPilot/1.1"
+        mobileUserAgent = "$baseUa CasaPilot/${BuildConfig.VERSION_NAME}"
         webView.settings.userAgentString = mobileUserAgent
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
@@ -203,17 +251,32 @@ class BrowserController(private val activity: MainActivity) {
                 return handleUrl(url, view)
             }
 
+            /**
+             * CasaOS's router guard awaits /v1/users/status before rendering the matched route.
+             * If that single XHR stalls inside WebView, the app shell (wallpaper) renders but
+             * router-view stays empty forever. Proxy only this read-only endpoint through the
+             * native HTTP stack, which is the same stack used by the connection test and login.
+             */
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                val uri = request?.url ?: return null
+                if (!request.method.equals("GET", ignoreCase = true)) return null
+                if (!isSameServerDocument(uri.toString())) return null
+                val path = uri.path.orEmpty().trimEnd('/')
+                if (!path.endsWith("/v1/users/status")) return null
+                val body = CasaOsAuth.fetchUserStatusRaw(uri.toString()) ?: return null
+                return WebResourceResponse(
+                    "application/json",
+                    "utf-8",
+                    200,
+                    "OK",
+                    mapOf("Cache-Control" to "no-store"),
+                    body.toByteArray(Charsets.UTF_8).inputStream()
+                )
+            }
+
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 if (showingErrorPage) return
-                if (url.isNullOrBlank()) return
-                val base = activeServer?.url
-                if (baseWatchdog != null && base != null &&
-                    (url.startsWith("http://") || url.startsWith("https://")) &&
-                    !isSameServerDocument(url)
-                ) {
-                    cancelBaseWatchdog()
-                }
-                failedUrl = null
+                if (url.isNullOrBlank() || url == "about:blank") return
                 isLoading = true
                 currentUrl = url
                 canGoBack = view?.canGoBack() == true
@@ -221,7 +284,7 @@ class BrowserController(private val activity: MainActivity) {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 if (showingErrorPage) return
-                if (url.isNullOrBlank()) return
+                if (url.isNullOrBlank() || url == "about:blank") return
                 isLoading = false
                 currentUrl = view?.url ?: url
                 canGoBack = view?.canGoBack() == true
@@ -231,11 +294,25 @@ class BrowserController(private val activity: MainActivity) {
                     return
                 }
                 injectBootstrap()
+                if (loginOverlayVisible && loginBusy && isSameServerDocument(url)) {
+                    val generation = loadGeneration
+                    mainHandler.postDelayed({
+                        if (generation != loadGeneration || showingErrorPage) return@postDelayed
+                        if (loginOverlayVisible && loginBusy) {
+                            inspectPage { probe ->
+                                if (generation == loadGeneration && probe?.hasUsableContent == true) {
+                                    loginOverlayVisible = false
+                                    loginBusy = false
+                                }
+                            }
+                        }
+                    }, 1200L)
+                }
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 if (showingErrorPage) return
-                if (url.isNullOrBlank()) return
+                if (url.isNullOrBlank() || url == "about:blank") return
                 currentUrl = url
                 canGoBack = view?.canGoBack() == true
             }
@@ -245,7 +322,10 @@ class BrowserController(private val activity: MainActivity) {
                 request: WebResourceRequest?,
                 error: WebResourceError?
             ) {
-                if (request?.isForMainFrame != true) return
+                if (request?.isForMainFrame != true) {
+                    recordJsError("资源加载失败: ${request?.url ?: "?"} ${error?.description ?: ""}")
+                    return
+                }
                 failedUrl = request.url?.toString() ?: activeServer?.url
                 val detail = "${error?.description ?: "Load error"} (${error?.errorCode ?: -1})"
                 showErrorPage(
@@ -260,10 +340,13 @@ class BrowserController(private val activity: MainActivity) {
                 request: WebResourceRequest?,
                 errorResponse: WebResourceResponse?
             ) {
-                if (request?.isForMainFrame != true) return
-                val url = request.url?.toString().orEmpty()
                 val code = errorResponse?.statusCode ?: 0
+                if (request?.isForMainFrame != true) {
+                    if (code >= 400) recordJsError("资源 HTTP $code: ${request?.url?.path ?: "?"}")
+                    return
+                }
                 if (code < 400) return
+                val url = request.url?.toString().orEmpty()
                 failedUrl = url
                 val reason = errorResponse?.reasonPhrase ?: "HTTP error"
                 showErrorPage(
@@ -289,42 +372,12 @@ class BrowserController(private val activity: MainActivity) {
                 pageTitle = title?.takeIf { it.isNotBlank() } ?: ""
             }
 
-            override fun onCreateWindow(
-                view: WebView?,
-                isDialog: Boolean,
-                isUserGesture: Boolean,
-                resultMsg: Message?
-            ): Boolean {
-                if (resultMsg == null) return false
-                if (!isAtCasaOsDashboard()) return false
-                if (isAuthRoute()) return false
-                if (popupCaptureView != null) return false
-                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
-                val temp = WebView(activity)
-                popupCaptureView = temp
-                temp.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
-                        capturePopupUrl(request?.url?.toString())
-                        return true
-                    }
-
-                    @Deprecated("Deprecated in Java")
-                    override fun shouldOverrideUrlLoading(v: WebView?, url: String?): Boolean {
-                        capturePopupUrl(url)
-                        return true
-                    }
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                if (consoleMessage == null) return false
+                if (consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    recordJsError("CONSOLE: ${consoleMessage.message()}")
                 }
-                temp.webChromeClient = object : WebChromeClient() {
-                    override fun onCloseWindow(window: WebView?) {
-                        cancelPopupCapture()
-                    }
-                }
-                transport.webView = temp
-                resultMsg.sendToTarget()
-                view?.postDelayed({
-                    if (popupCaptureView === temp) cancelPopupCapture()
-                }, 3000L)
-                return true
+                return false
             }
 
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -407,69 +460,6 @@ class BrowserController(private val activity: MainActivity) {
         return true
     }
 
-    private fun capturePopupUrl(url: String?) {
-        if (url.isNullOrBlank()) return
-        cancelPopupCapture()
-        when {
-            isApplicationJump(url) -> {
-                // A different host/port (for example an Emby app on another port):
-                // open it as a top-level page instead of an iframe-prone popup window.
-                loadUrlInternal(url)
-            }
-            isSameServerDocument(url) -> {
-                // A CasaOS-internal route/popup: let the main WebView follow it normally.
-                loadUrlInternal(url)
-            }
-            else -> {
-                // Unknown / unsupported popup target: do not hijack the main page.
-            }
-        }
-    }
-
-    private fun cancelPopupCapture() {
-        val temp = popupCaptureView ?: return
-        popupCaptureView = null
-        runCatching {
-            temp.stopLoading()
-            temp.destroy()
-        }
-    }
-
-    private fun isAtCasaOsDashboard(): Boolean {
-        val base = activeServer?.url ?: return false
-        val current = webView.url ?: return false
-        return try {
-            val a = Uri.parse(base)
-            val b = Uri.parse(current)
-            val schemeA = a.scheme?.lowercase(Locale.US)
-            val schemeB = b.scheme?.lowercase(Locale.US)
-            val portA = if (a.port > 0) a.port else if (schemeA == "https") 443 else 80
-            val portB = if (b.port > 0) b.port else if (schemeB == "https") 443 else 80
-            schemeA == schemeB &&
-                a.host.equals(b.host, ignoreCase = true) &&
-                portA == portB &&
-                b.path.orEmpty().trim('/') == a.path.orEmpty().trim('/')
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun isApplicationJump(url: String): Boolean {
-        val base = activeServer?.url ?: return false
-        return try {
-            val a = Uri.parse(base)
-            val b = Uri.parse(url)
-            val schemeB = b.scheme?.lowercase(Locale.US)
-            if (schemeB != "http" && schemeB != "https") return false
-            val sameOrigin = a.scheme.equals(b.scheme, ignoreCase = true) &&
-                a.host.equals(b.host, ignoreCase = true) &&
-                effectivePort(a) == effectivePort(b)
-            !sameOrigin
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     private fun isSameServerDocument(url: String): Boolean {
         val base = activeServer?.url ?: return false
         return try {
@@ -492,11 +482,6 @@ class BrowserController(private val activity: MainActivity) {
     private fun effectivePort(uri: Uri): Int {
         if (uri.port > 0) return uri.port
         return if (uri.scheme.equals("https", ignoreCase = true)) 443 else 80
-    }
-
-    private fun isAuthRoute(): Boolean {
-        val url = webView.url.orEmpty().lowercase(Locale.US)
-        return url.contains("#/login") || url.contains("#/welcome") || url.contains("#/init")
     }
 
     private fun ensureActiveServer() {
@@ -522,10 +507,14 @@ class BrowserController(private val activity: MainActivity) {
         store.saveServers(list)
     }
 
-    private fun loadUrlInternal(url: String) {
+    private fun clearErrorState() {
         showingErrorPage = false
         pageError = null
         failedUrl = null
+    }
+
+    private fun loadUrlInternal(url: String) {
+        clearErrorState()
         webView.loadUrl(url)
     }
 
@@ -549,35 +538,57 @@ class BrowserController(private val activity: MainActivity) {
         loadGeneration++
         pendingSession = null
         sessionInjectedForLoad = false
-        loadUrlInternal(url)
-        startBaseWatchdog(stage)
+        diagnosticSummary = ""
+        loginError = null
+        clearErrorState()
+
         val server = activeServer
         if (autoLogin && server != null && server.hasCredentials) {
-            startAutoLogin(server, loadGeneration)
+            // Authenticate through the native API first. The WebView stays on a dark
+            // backdrop behind the Compose login overlay until a valid session is ready.
+            loginOverlayVisible = true
+            loginBusy = true
+            loginMessage = activity.getString(R.string.login_busy_auto, server.username)
+            webView.stopLoading()
+            webView.loadUrl("about:blank")
+            startNativeLogin(server, loadGeneration, isAuto = true)
+            return
         }
+
+        loginOverlayVisible = false
+        loginBusy = false
+        loginMessage = ""
+        loadUrlInternal(url)
+        startBaseWatchdog(stage)
     }
 
-    private fun startAutoLogin(server: ServerConfig, generation: Int) {
-        autoLoginJob?.cancel()
+    private fun startNativeLogin(server: ServerConfig, generation: Int, isAuto: Boolean) {
+        cancelAutoLogin()
         autoLoginJob = controllerScope.launch {
             val outcome = CasaOsAuth.login(server.url, server.username, server.password)
             if (generation != loadGeneration) return@launch
             when (outcome) {
                 is LoginOutcome.Success -> {
+                    loginOverlayVisible = true
+                    loginBusy = true
+                    loginMessage = activity.getString(R.string.login_busy_entering)
+                    loginError = null
                     pendingSession = outcome.session
                     sessionInjectedForLoad = false
-                    cancelBaseWatchdog()
+                    clearErrorState()
+                    val base = server.url.trimEnd('/')
+                    webView.loadUrl("$base/#/")
                     startBaseWatchdog(3)
-                    val current = webView.url.orEmpty()
-                    if (!isLoading && isSameServerDocument(current)) {
-                        injectSession(outcome.session)
-                    }
                 }
                 is LoginOutcome.TwoFactorRequired -> {
+                    loginOverlayVisible = false
+                    loginBusy = false
+                    loginMessage = ""
                     pendingSession = null
                     sessionInjectedForLoad = false
+                    clearErrorState()
                     val base = server.url.trimEnd('/')
-                    loadUrlInternal("$base/#/login")
+                    webView.loadUrl("$base/#/login")
                     startBaseWatchdog(2)
                     Toast.makeText(
                         activity,
@@ -586,13 +597,20 @@ class BrowserController(private val activity: MainActivity) {
                     ).show()
                 }
                 is LoginOutcome.Failure -> {
+                    loginOverlayVisible = true
+                    loginBusy = false
+                    loginMessage = ""
                     pendingSession = null
-                    failedUrl = server.url
-                    showErrorPage(
-                        activity.getString(R.string.error_login_title),
-                        outcome.message,
-                        outcome.detail
-                    )
+                    sessionInjectedForLoad = false
+                    val prefix = if (isAuto) {
+                        activity.getString(R.string.error_login_title) + "："
+                    } else {
+                        ""
+                    }
+                    loginError = "$prefix${outcome.message}\n${outcome.detail}"
+                    if (!isAuto) {
+                        diagnosticSummary = buildDiagnostics(null)
+                    }
                 }
             }
         }
@@ -601,6 +619,49 @@ class BrowserController(private val activity: MainActivity) {
     private fun cancelAutoLogin() {
         autoLoginJob?.cancel()
         autoLoginJob = null
+    }
+
+    /** Manual login from the native fallback card. Also saves credentials for next launch. */
+    fun submitNativeLogin(rawUsername: String, rawPassword: String) {
+        val server = activeServer ?: return
+        val username = rawUsername.trim()
+        val password = rawPassword
+        if (username.isBlank() || password.isEmpty()) {
+            loginError = activity.getString(R.string.login_error_empty)
+            return
+        }
+        val updated = server.copy(username = username, password = password)
+        persistServers(servers.map { if (it.id == server.id) updated else it })
+        activeServerId = updated.id
+        store.saveActiveId(updated.id)
+
+        cancelBaseWatchdog()
+        cancelAutoLogin()
+        loadGeneration++
+        pendingSession = null
+        sessionInjectedForLoad = false
+        diagnosticSummary = ""
+        loginOverlayVisible = true
+        loginBusy = true
+        loginError = null
+        loginMessage = activity.getString(R.string.login_busy_auto, username)
+        clearErrorState()
+        webView.stopLoading()
+        webView.loadUrl("about:blank")
+        startNativeLogin(updated, loadGeneration, isAuto = false)
+    }
+
+    fun retryFromOverlay() {
+        val server = activeServer ?: return
+        diagnosticSummary = ""
+        if (server.hasCredentials) {
+            loadBaseUrl(server.url, 0)
+        } else {
+            loginOverlayVisible = false
+            loginBusy = false
+            loginError = null
+            loadBaseUrl(server.url, 0, autoLogin = false)
+        }
     }
 
     private fun injectSession(session: CasaOsSession) {
@@ -659,11 +720,16 @@ class BrowserController(private val activity: MainActivity) {
                 startBaseWatchdog(3)
                 return@Runnable
             }
-            checkPageHasContent { hasContent ->
-                if (token != baseWatchdogToken || generation != loadGeneration) return@checkPageHasContent
-                if (hasContent) {
+            inspectPage { probe ->
+                if (token != baseWatchdogToken || generation != loadGeneration) return@inspectPage
+                if (showingErrorPage) return@inspectPage
+                if (probe?.hasUsableContent == true) {
                     baseWatchdog = null
-                    return@checkPageHasContent
+                    if (loginOverlayVisible) {
+                        loginOverlayVisible = false
+                        loginBusy = false
+                    }
+                    return@inspectPage
                 }
                 when (stage) {
                     0 -> {
@@ -675,12 +741,17 @@ class BrowserController(private val activity: MainActivity) {
                         startBaseWatchdog(2)
                     }
                     else -> {
-                        failedUrl = current.ifBlank { base }
-                        showErrorPage(
-                            activity.getString(R.string.error_blank_title),
-                            activity.getString(R.string.error_blank_message),
-                            current.ifBlank { base }
-                        )
+                        failedUrl = base
+                        val server = activeServer
+                        if (server != null && server.hasCredentials) {
+                            showErrorPage(
+                                activity.getString(R.string.error_blank_title),
+                                activity.getString(R.string.error_blank_message),
+                                buildDiagnostics(probe)
+                            )
+                        } else {
+                            showNativeLoginFallback(probe)
+                        }
                     }
                 }
             }
@@ -695,40 +766,103 @@ class BrowserController(private val activity: MainActivity) {
         baseWatchdog = null
     }
 
-    private fun checkPageHasContent(onResult: (Boolean) -> Unit) {
-        val js = """
-            (function(){
-              try {
-                var body = document.body;
-                if (!body) return false;
-                var app = document.getElementById('app');
-                if (app) {
-                  var ar = app.getBoundingClientRect();
-                  if (ar.width < 10 || ar.height < 10) return false;
-                }
-                var text = (body.innerText || '').replace(/\s+/g, '');
-                if (text.length >= 2) return true;
-                var nodes = document.querySelectorAll('input, button, a[href], img, video, canvas');
-                for (var i = 0; i < nodes.length; i++) {
-                  var r = nodes[i].getBoundingClientRect();
-                  if (r.width > 1 && r.height > 1) return true;
-                }
-                return false;
-              } catch (e) {
-                return true;
-              }
-            })();
-        """.trimIndent()
-        webView.evaluateJavascript(js) { raw ->
-            val hasContent = raw?.trim()?.trim('"')?.toBooleanStrictOrNull() ?: false
-            onResult(hasContent)
+    private fun showNativeLoginFallback(probe: PageProbe?) {
+        cancelBaseWatchdog()
+        cancelAutoLogin()
+        pendingSession = null
+        sessionInjectedForLoad = false
+        showingErrorPage = false
+        pageError = null
+        loginOverlayVisible = true
+        loginBusy = false
+        loginMessage = ""
+        loginError = activity.getString(R.string.login_blank_hint)
+        diagnosticSummary = buildDiagnostics(probe)
+    }
+
+    private fun inspectPage(onResult: (PageProbe?) -> Unit) {
+        val url = webView.url.orEmpty()
+        if (url.isBlank() || url == "about:blank") {
+            onResult(null)
+            return
         }
+        webView.evaluateJavascript(INSPECT_JS) { raw ->
+            val probe = parseProbe(raw)
+            if (probe != null) {
+                diagnosticSummary = buildDiagnostics(probe)
+            }
+            onResult(probe)
+        }
+    }
+
+    private fun parseProbe(raw: String?): PageProbe? {
+        if (raw.isNullOrBlank() || raw == "null") return null
+        return try {
+            val decoded = JSONTokener(raw).nextValue() as? String ?: raw
+            val o = JSONObject(decoded)
+            if (o.has("error")) return null
+            PageProbe(
+                url = o.optString("url"),
+                hash = o.optString("hash"),
+                innerHeight = o.optInt("innerHeight"),
+                appWidth = o.optInt("appWidth"),
+                appHeight = o.optInt("appHeight"),
+                textLen = o.optInt("textLen"),
+                textSample = o.optString("textSample"),
+                hasPasswordInput = o.optBoolean("hasPasswordInput"),
+                hasVisibleInput = o.optBoolean("hasVisibleInput"),
+                hasVisibleButton = o.optBoolean("hasVisibleButton"),
+                hasLoginPanel = o.optBoolean("hasLoginPanel"),
+                readyState = o.optString("readyState"),
+                lastError = o.optString("lastError")
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun buildDiagnostics(probe: PageProbe?): String {
+        val parts = ArrayList<String>()
+        parts.add("v${BuildConfig.VERSION_NAME}")
+        val url = probe?.url?.takeIf { it.isNotBlank() } ?: webView.url.orEmpty()
+        if (url.isNotBlank()) parts.add(url)
+        if (probe != null) {
+            parts.add("innerH=${probe.innerHeight} app=${probe.appWidth}x${probe.appHeight}")
+            parts.add("text=${probe.textLen}")
+            parts.add("pass=${if (probe.hasPasswordInput) 1 else 0}")
+            parts.add("login=${if (probe.hasLoginPanel) 1 else 0}")
+            if (probe.textSample.isNotBlank()) {
+                parts.add("“${probe.textSample.take(36)}”")
+            }
+        }
+        val error = probe?.lastError?.takeIf { it.isNotBlank() } ?: lastJsError
+        if (error.isNotBlank()) parts.add("JS: ${error.take(160)}")
+        return parts.joinToString(" · ")
+    }
+
+    private fun recordJsError(message: String?) {
+        val clean = message?.replace('\n', ' ')?.trim()?.takeIf { it.isNotBlank() } ?: return
+        lastJsError = clean.take(240)
     }
 
     fun openInitializationPage() {
         val base = activeServer?.url?.trimEnd('/') ?: return
         drawerOpen = false
+        loginOverlayVisible = false
+        loginBusy = false
+        loginError = null
+        loginMessage = ""
+        diagnosticSummary = ""
         loadBaseUrl("$base/#/welcome", 1, autoLogin = false)
+    }
+
+    fun hideLoginOverlayForWebLogin() {
+        val base = activeServer?.url?.trimEnd('/') ?: return
+        loginOverlayVisible = false
+        loginBusy = false
+        loginError = null
+        diagnosticSummary = ""
+        loadBaseUrl("$base/#/login", 2, autoLogin = false)
     }
 
     fun saveServer(
@@ -803,9 +937,12 @@ class BrowserController(private val activity: MainActivity) {
                 loadGeneration++
                 pendingSession = null
                 sessionInjectedForLoad = false
-                showingErrorPage = false
-                pageError = null
-                failedUrl = null
+                clearErrorState()
+                loginOverlayVisible = false
+                loginBusy = false
+                loginError = null
+                loginMessage = ""
+                diagnosticSummary = ""
                 webView.loadUrl("about:blank")
                 currentUrl = ""
                 pageTitle = ""
@@ -828,8 +965,17 @@ class BrowserController(private val activity: MainActivity) {
     }
 
     fun retry() {
-        val url = failedUrl ?: activeServer?.url ?: return
-        loadBaseUrl(url, stageForUrl(url))
+        val server = activeServer ?: return
+        if (showingErrorPage) {
+            val url = failedUrl ?: server.url
+            if (loginOverlayVisible) {
+                loadBaseUrl(server.url, 0)
+            } else {
+                loadBaseUrl(url, stageForUrl(url))
+            }
+        } else {
+            webView.reload()
+        }
     }
 
     fun goBack(): Boolean {
@@ -928,6 +1074,7 @@ class BrowserController(private val activity: MainActivity) {
             (function(){
               var root = document.documentElement;
               if (!root) return;
+              window.__casapilotLastError = window.__casapilotLastError || '';
               window.__casapilotSetInsets = function(t, b, l, r){
                 root.style.setProperty('--sat', t);
                 root.style.setProperty('--sab', b);
@@ -952,6 +1099,34 @@ class BrowserController(private val activity: MainActivity) {
                 window.addEventListener('resize', function(){
                   if (window.__casapilotSyncViewport) window.__casapilotSyncViewport();
                 }, {passive: true});
+              }
+              if (!window.__casapilotErrorBound) {
+                window.__casapilotErrorBound = true;
+                window.addEventListener('error', function(e){
+                  var m = '';
+                  if (e && e.target && (e.target.tagName === 'SCRIPT' || e.target.tagName === 'LINK')) {
+                    m = '资源加载失败: ' + (e.target.src || e.target.href || e.target.tagName);
+                  } else if (e) {
+                    m = e.message || (e.error && e.error.message) || 'script error';
+                  }
+                  if (!m) return;
+                  window.__casapilotLastError = String(m).slice(0, 300);
+                  try {
+                    if (window.CasaPilot && window.CasaPilot.reportJsError) {
+                      window.CasaPilot.reportJsError(window.__casapilotLastError);
+                    }
+                  } catch (_) {}
+                }, true);
+                window.addEventListener('unhandledrejection', function(e){
+                  var r = e && e.reason;
+                  var m = r ? (r.message || ('' + r)) : 'unhandledrejection';
+                  window.__casapilotLastError = String(m).slice(0, 300);
+                  try {
+                    if (window.CasaPilot && window.CasaPilot.reportJsError) {
+                      window.CasaPilot.reportJsError(window.__casapilotLastError);
+                    }
+                  } catch (_) {}
+                });
               }
               if (!document.getElementById('casapilot-style')) {
                 var style = document.createElement('style');
@@ -1001,6 +1176,10 @@ class BrowserController(private val activity: MainActivity) {
         cancelAutoLogin()
         pendingSession = null
         sessionInjectedForLoad = false
+        loginOverlayVisible = false
+        loginBusy = false
+        loginMessage = ""
+        loginError = null
         showingErrorPage = true
         pageError = PageError(title, message, detail)
         isLoading = false
@@ -1039,7 +1218,6 @@ class BrowserController(private val activity: MainActivity) {
         controllerScope.cancel()
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
-        cancelPopupCapture()
         onShowCustomView = null
         onHideCustomView = null
         runCatching {
@@ -1064,6 +1242,14 @@ class BrowserController(private val activity: MainActivity) {
                 applyShellColor(argb)
             }
         }
+
+        @JavascriptInterface
+        fun reportJsError(message: String?) {
+            if (message.isNullOrBlank()) return
+            activity.runOnUiThread {
+                recordJsError(message)
+            }
+        }
     }
 
     companion object {
@@ -1071,5 +1257,53 @@ class BrowserController(private val activity: MainActivity) {
         private const val BASE_WATCHDOG_DELAY_MS = 3000L
         private val COLOR_REGEX =
             Regex("""rgba?\(\s*(\d+)\s*[,\s]\s*(\d+)\s*[,\s]\s*(\d+)(?:\s*[,/]\s*([0-9.]+))?\s*\)""")
+
+        private val INSPECT_JS = """
+            (function(){
+              try {
+                var app = document.getElementById('app');
+                var ar = app ? app.getBoundingClientRect() : {width:0, height:0};
+                var nodes = document.querySelectorAll('input,button,textarea,select,a');
+                var hasPass = false, hasVisInput = false, hasVisBtn = false;
+                for (var i = 0; i < nodes.length; i++) {
+                  var el = nodes[i];
+                  var r = el.getBoundingClientRect();
+                  var s;
+                  try { s = getComputedStyle(el); } catch (_) { continue; }
+                  if (r.width < 2 || r.height < 2) continue;
+                  if (s.visibility === 'hidden' || s.display === 'none' || parseFloat(s.opacity || '1') < 0.05) continue;
+                  var tag = el.tagName.toLowerCase();
+                  if (tag === 'input' || tag === 'textarea') {
+                    hasVisInput = true;
+                    if ((el.getAttribute('type') || '').toLowerCase() === 'password') hasPass = true;
+                  }
+                  if (tag === 'button' || tag === 'a') hasVisBtn = true;
+                }
+                var lp = document.querySelector('.login-panel');
+                if (lp) {
+                  var lr = lp.getBoundingClientRect();
+                  if (lr.width < 2 || lr.height < 2) lp = null;
+                }
+                var txt = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').trim();
+                return JSON.stringify({
+                  url: location.href,
+                  hash: location.hash || '',
+                  innerHeight: window.innerHeight || 0,
+                  appWidth: Math.round(ar.width || 0),
+                  appHeight: Math.round(ar.height || 0),
+                  textLen: txt.length,
+                  textSample: txt.slice(0, 80),
+                  hasPasswordInput: hasPass,
+                  hasVisibleInput: hasVisInput,
+                  hasVisibleButton: hasVisBtn,
+                  hasLoginPanel: !!lp,
+                  readyState: document.readyState || '',
+                  lastError: window.__casapilotLastError || ''
+                });
+              } catch (e) {
+                return JSON.stringify({error: '' + e});
+              }
+            })();
+        """.trimIndent()
     }
 }

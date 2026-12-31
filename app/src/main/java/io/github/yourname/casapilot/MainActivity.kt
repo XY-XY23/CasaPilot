@@ -1,5 +1,6 @@
 package io.github.yourname.casapilot
 
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Rect
@@ -7,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -23,11 +25,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.github.yourname.casapilot.browser.BrowserController
 import io.github.yourname.casapilot.ui.CasaPilotApp
 import io.github.yourname.casapilot.ui.theme.CasaPilotTheme
+import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var browser: BrowserController
-    private lateinit var rootContainer: FrameLayout
+    private lateinit var rootContainer: EdgeGestureContainer
     private lateinit var composeView: ComposeView
 
     private var fullscreenContainer: FrameLayout? = null
@@ -58,12 +61,26 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
 
-        rootContainer = FrameLayout(this).apply {
-            setBackgroundColor(0xFF080B12.toInt())
-        }
         browser = BrowserController(this)
         browser.onShowCustomView = { view, callback -> enterFullscreen(view, callback) }
         browser.onHideCustomView = { exitFullscreen() }
+
+        rootContainer = EdgeGestureContainer(this).apply {
+            setBackgroundColor(0xFF080B12.toInt())
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+            edgeWidthPx = (24f * density).toInt().coerceAtLeast(1)
+            triggerPx = (28f * density).toInt().coerceAtLeast(1)
+            edgeEnabled = {
+                browser.servers.isNotEmpty() &&
+                    !browser.drawerOpen &&
+                    !browser.handleHidden &&
+                    browser.pageError == null &&
+                    !browser.loginOverlayVisible &&
+                    this@MainActivity.fullscreenContainer == null
+            }
+            edgeOnRight = { browser.handleOnRight }
+            onEdgeOpen = { browser.drawerOpen = true }
+        }
 
         composeView = ComposeView(this).apply {
             setContent {
@@ -164,11 +181,15 @@ class MainActivity : ComponentActivity() {
     }
 
     fun updateEdgeGestureExclusion() {
-        if (!::composeView.isInitialized) return
+        if (!::composeView.isInitialized || !::rootContainer.isInitialized) return
         val width = composeView.width
         val height = composeView.height
         if (width <= 0 || height <= 0) return
-        val rects = if (browser.handleHidden) {
+        val blocked = browser.handleHidden ||
+            browser.pageError != null ||
+            browser.loginOverlayVisible ||
+            browser.servers.isEmpty()
+        val rects = if (blocked) {
             emptyList()
         } else {
             val density = resources.displayMetrics.density
@@ -176,6 +197,7 @@ class MainActivity : ComponentActivity() {
             val left = if (browser.handleOnRight) (width - edgeWidth).coerceAtLeast(0) else 0
             listOf(Rect(left, 0, (left + edgeWidth).coerceAtMost(width), height))
         }
+        ViewCompat.setSystemGestureExclusionRects(rootContainer, rects)
         ViewCompat.setSystemGestureExclusionRects(composeView, rects)
     }
 
@@ -271,6 +293,67 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val EDGE_GESTURE_EXCLUSION_WIDTH_DP = 28f
+        private const val EDGE_GESTURE_EXCLUSION_WIDTH_DP = 24f
+    }
+}
+
+/**
+ * Intercepts an inward horizontal drag that starts in the narrow screen-edge strip before
+ * the child WebView can consume it. Because this happens in onInterceptTouchEvent of the
+ * root container, normal taps and vertical drags still pass through to the Compose handle
+ * and to WebView; only a horizontal inward swipe gets claimed and opens the drawer.
+ */
+class EdgeGestureContainer(context: Context) : FrameLayout(context) {
+
+    var edgeWidthPx: Int = 0
+    var triggerPx: Int = 0
+    var edgeEnabled: () -> Boolean = { false }
+    var edgeOnRight: () -> Boolean = { true }
+    var onEdgeOpen: () -> Unit = {}
+
+    private var tracking = false
+    private var startX = 0f
+    private var startY = 0f
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                tracking = false
+                if (edgeEnabled() && edgeWidthPx > 0) {
+                    val x = ev.x
+                    val inEdge = if (edgeOnRight()) {
+                        x >= (width - edgeWidthPx)
+                    } else {
+                        x <= edgeWidthPx
+                    }
+                    if (inEdge) {
+                        tracking = true
+                        startX = x
+                        startY = ev.y
+                    }
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!tracking) return false
+                val dx = ev.x - startX
+                val dy = ev.y - startY
+                val inward = if (edgeOnRight()) -dx else dx
+                val ax = abs(dx)
+                val ay = abs(dy)
+                if (inward >= triggerPx && ax > ay) {
+                    tracking = false
+                    if (edgeEnabled()) onEdgeOpen()
+                    return true
+                }
+                if (ay >= triggerPx && ay > ax) {
+                    tracking = false
+                } else if (inward <= -triggerPx) {
+                    tracking = false
+                }
+            }
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL -> tracking = false
+        }
+        return false
     }
 }
