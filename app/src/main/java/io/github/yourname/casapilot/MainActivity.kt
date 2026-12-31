@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var savedOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     private var lastBackPress = 0L
+    private var backLongPressTriggered = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -124,13 +125,17 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (fullscreenContainer == null &&
-            event.keyCode == KeyEvent.KEYCODE_BACK &&
-            event.action == KeyEvent.ACTION_DOWN &&
-            event.repeatCount >= 4
-        ) {
-            browser.drawerOpen = true
-            return true
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (fullscreenContainer == null && event.repeatCount >= 4) {
+                    backLongPressTriggered = true
+                    browser.drawerOpen = true
+                    return true
+                }
+            } else if (event.action == KeyEvent.ACTION_UP && backLongPressTriggered) {
+                backLongPressTriggered = false
+                return true
+            }
         }
         return super.dispatchKeyEvent(event)
     }
