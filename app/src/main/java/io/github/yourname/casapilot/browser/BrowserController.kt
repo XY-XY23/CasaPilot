@@ -80,7 +80,9 @@ data class PageProbe(
     val hasLoginPanel: Boolean,
     val readyState: String,
     val homeCards: Int,
-    val lastError: String
+    val lastError: String,
+    val dvhPx: Int = 0,
+    val geoText: String = ""
 ) {
     val looksLikeLogin: Boolean
         get() = hasPasswordInput || hasLoginPanel
@@ -943,11 +945,20 @@ class BrowserController(private val activity: MainActivity) {
                 hasLoginPanel = o.optBoolean("hasLoginPanel"),
                 readyState = o.optString("readyState"),
                 homeCards = o.optInt("homeCards"),
-                lastError = o.optString("lastError")
+                lastError = o.optString("lastError"),
+                dvhPx = o.optInt("dvhPx"),
+                geoText = o.optString("geoText")
             )
         } catch (_: Exception) {
             null
         }
+    }
+
+    /** Re-run the page probe when the control drawer opens so diagnostics show the live state. */
+    fun refreshDiagnostics() {
+        val url = webView.url.orEmpty()
+        if (url.isBlank() || url == "about:blank") return
+        inspectPage { }
     }
 
     private fun buildDiagnostics(probe: PageProbe?): String {
@@ -970,7 +981,9 @@ class BrowserController(private val activity: MainActivity) {
         if (errors.isNotEmpty()) {
             parts.add("JS: ${errors.joinToString(" ; ").take(260)}")
         }
-        return parts.joinToString(" · ")
+        val first = parts.joinToString(" · ")
+        if (probe == null || probe.geoText.isBlank()) return first
+        return first + "\n几何: " + probe.geoText.take(300)
     }
 
     private fun recordJsError(message: String?) {
@@ -1383,29 +1396,117 @@ class BrowserController(private val activity: MainActivity) {
               // CasaOS derives #app height from --vh, which it computes only once on mount
               // as 1% of window.innerHeight. If the page mounted before the WebView had a
               // size, --vh is stuck at 0px and only the fixed wallpaper is visible.
+              window.__casapilotSetImp = function(el, prop, val){
+                if (!el || !el.style) return;
+                try {
+                  if (el.style.getPropertyValue(prop) === val && el.style.getPropertyPriority(prop) === 'important') return;
+                  el.style.setProperty(prop, val, 'important');
+                } catch (_) {}
+              };
               window.__casapilotSyncViewport = function(){
                 var h = window.innerHeight || root.clientHeight || 0;
-                if (!h || h < 1) return;
+                if (!h || h < 1) return 0;
                 var unit = (h * 0.01) + 'px';
                 root.style.setProperty('--casapilot-vh', unit);
                 root.style.setProperty('--casapilot-app-height', h + 'px');
                 root.style.setProperty('--app-height', h + 'px');
+                root.style.setProperty('--vh', unit);
                 var app = document.getElementById('app');
                 if (app) {
-                  app.style.setProperty('--vh', unit);
-                  // CasaOS's scoped CSS sets `#app { height: 100dvh }`. Some Android
-                  // WebViews (especially inside Compose AndroidView) resolve 100dvh to
-                  // 0px, which clips the whole dashboard while the DOM is fully rendered.
-                  // Force the real viewport height with an inline !important override.
-                  app.style.setProperty('height', h + 'px', 'important');
-                  app.style.setProperty('min-height', h + 'px', 'important');
+                  window.__casapilotSetImp(app, '--vh', unit);
+                  // CasaOS's scoped CSS sets `#app { height: 100dvh }` and the Home view
+                  // uses `height: calc(100dvh - 44px) !important` on mobile. This phone's
+                  // WebView resolves viewport units to 0px, which clipped the whole
+                  // dashboard while the DOM was fully rendered. Force real pixel sizes.
+                  window.__casapilotSetImp(app, 'height', h + 'px');
+                  window.__casapilotSetImp(app, 'min-height', h + 'px');
                 }
+                return h;
+              };
+              // Runs on a timer (see below) and rewrites the Home dashboard geometry with
+              // real pixel sizes every time Vue re-renders it. Pure CSS overrides were not
+              // enough on the phone, so this also kills the top bar's fadeInDown intro
+              // animation (with animation-fill-mode:both, a stalled animation clock leaves
+              // the white top bar at opacity 0 forever) and keeps the wallpaper layer below
+              // the dashboard.
+              window.__casapilotEnforceLayout = function(){
+                try {
+                  var h = window.__casapilotSyncViewport();
+                  if (!h) return;
+                  var app = document.getElementById('app');
+                  if (!app) return;
+                  if (window.scrollY || window.scrollX || root.scrollTop) {
+                    window.scrollTo(0, 0);
+                  }
+                  var out = document.querySelector('#app .out-container');
+                  if (!out) return;
+                  var setImp = window.__casapilotSetImp;
+                  var top = null, contents = null, kids = out.children;
+                  for (var i = 0; i < kids.length; i++) {
+                    var k = kids[i];
+                    if (!top && k.classList && k.classList.contains('top-bar')) top = k;
+                    if (!contents && k.classList && k.classList.contains('contents')) contents = k;
+                  }
+                  if (!contents && !top) return;
+                  setImp(out, 'position', 'relative');
+                  setImp(out, 'z-index', '1');
+                  setImp(out, 'display', 'block');
+                  setImp(out, 'height', h + 'px');
+                  setImp(out, 'min-height', h + 'px');
+                  setImp(out, 'visibility', 'visible');
+                  setImp(out, 'opacity', '1');
+                  var barH = 44;
+                  if (top) {
+                    if (top.classList) {
+                      top.classList.remove('animated');
+                      top.classList.remove('fadeInDown');
+                    }
+                    setImp(top, 'animation', 'none');
+                    setImp(top, 'opacity', '1');
+                    setImp(top, 'transform', 'none');
+                    setImp(top, 'visibility', 'visible');
+                    setImp(top, 'display', 'flex');
+                    setImp(top, 'position', 'relative');
+                    setImp(top, 'z-index', '20');
+                    setImp(top, 'height', '44px');
+                    setImp(top, 'min-height', '44px');
+                    var tr = top.getBoundingClientRect();
+                    if (tr.height > 8 && tr.height < 200) barH = Math.round(tr.height);
+                  }
+                  if (contents) {
+                    var ch = h - barH;
+                    if (ch < 80) ch = Math.max(80, h - 44);
+                    setImp(contents, 'display', 'block');
+                    setImp(contents, 'height', ch + 'px');
+                    setImp(contents, 'max-height', ch + 'px');
+                    setImp(contents, 'min-height', '0px');
+                    setImp(contents, 'overflow-y', 'auto');
+                    setImp(contents, 'overflow-x', 'hidden');
+                    setImp(contents, 'visibility', 'visible');
+                    setImp(contents, 'opacity', '1');
+                  }
+                  window.__casapilotEnforceCount = (window.__casapilotEnforceCount || 0) + 1;
+                } catch (e) {}
               };
               if (!window.__casapilotResizeBound) {
                 window.__casapilotResizeBound = true;
-                window.addEventListener('resize', function(){
-                  if (window.__casapilotSyncViewport) window.__casapilotSyncViewport();
+                var casapilotEnforce = function(){
+                  if (window.__casapilotEnforceLayout) window.__casapilotEnforceLayout();
+                };
+                window.addEventListener('resize', casapilotEnforce, {passive: true});
+                window.addEventListener('orientationchange', casapilotEnforce, {passive: true});
+                window.addEventListener('pageshow', casapilotEnforce, {passive: true});
+                window.addEventListener('hashchange', function(){
+                  casapilotEnforce();
+                  setTimeout(casapilotEnforce, 150);
+                  setTimeout(casapilotEnforce, 600);
                 }, {passive: true});
+                document.addEventListener('visibilitychange', casapilotEnforce, {passive: true});
+              }
+              if (!window.__casapilotEnforceTimer) {
+                window.__casapilotEnforceTimer = setInterval(function(){
+                  if (window.__casapilotEnforceLayout) window.__casapilotEnforceLayout();
+                }, 500);
               }
               if (!window.__casapilotErrorBound) {
                 window.__casapilotErrorBound = true;
@@ -1438,11 +1539,19 @@ class BrowserController(private val activity: MainActivity) {
               if (!document.getElementById('casapilot-style')) {
                 var style = document.createElement('style');
                 style.id = 'casapilot-style';
-                style.textContent = 'html,body{box-sizing:border-box;height:100% !important;min-height:100% !important;margin:0;}#app{--vh:var(--casapilot-vh,1vh) !important;height:var(--casapilot-app-height,100vh) !important;min-height:var(--casapilot-app-height,100vh) !important;width:100vw !important;}@media screen and (max-width: 480px){#app .contents.pt-55{height:calc(var(--casapilot-app-height,100vh) - 44px) !important;}}';
+                style.textContent = 'html,body{box-sizing:border-box;height:100% !important;min-height:100% !important;margin:0 !important;padding:0 !important;overflow:hidden !important;}#app{--vh:var(--casapilot-vh,1vh) !important;height:var(--casapilot-app-height,100vh) !important;min-height:var(--casapilot-app-height,100vh) !important;width:100vw !important;position:relative !important;isolation:isolate !important;z-index:0 !important;}#app #background{z-index:-1 !important;}#app .out-container{position:relative !important;z-index:1 !important;}#app .out-container > .top-bar{animation:none !important;opacity:1 !important;transform:none !important;visibility:visible !important;}#app .out-container > .contents{height:calc(var(--casapilot-app-height,100vh) - 44px) !important;max-height:calc(var(--casapilot-app-height,100vh) - 44px) !important;opacity:1 !important;visibility:visible !important;}';
                 (document.head || root).appendChild(style);
               }
-              window.__casapilotSyncViewport();
+              window.__casapilotEnforceLayout();
               try { window.dispatchEvent(new Event('resize')); } catch (e) {}
+              (function(){
+                var delays = [60, 200, 500, 1000, 1800, 3000, 5000];
+                for (var i = 0; i < delays.length; i++) {
+                  setTimeout(function(){
+                    if (window.__casapilotEnforceLayout) window.__casapilotEnforceLayout();
+                  }, delays[i]);
+                }
+              })();
               if (!document.body) return;
               var bg = getComputedStyle(document.body).backgroundColor;
               if (!bg || bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') {
@@ -1605,6 +1714,48 @@ class BrowserController(private val activity: MainActivity) {
                   if (!cards) cards = document.querySelectorAll('.app-list .handle').length;
                 } catch (_) {}
                 var txt = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ').trim();
+                var geoText = '';
+                var dvhPx = -1;
+                try {
+                  var pr = document.createElement('div');
+                  pr.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:100dvh;visibility:hidden;pointer-events:none;';
+                  (document.body || document.documentElement).appendChild(pr);
+                  dvhPx = Math.round(pr.getBoundingClientRect().height);
+                  pr.style.height = '100vh';
+                  var vhPx = Math.round(pr.getBoundingClientRect().height);
+                  if (pr.parentNode) pr.parentNode.removeChild(pr);
+                  var rc = function(el){
+                    if (!el) return '-';
+                    var r = el.getBoundingClientRect();
+                    return Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top);
+                  };
+                  var outEl = document.querySelector('#app .out-container');
+                  var contEl = document.querySelector('#app .out-container > .contents') || document.querySelector('#app .contents');
+                  var topEl = document.querySelector('#app .out-container > .top-bar');
+                  var cardEl = document.querySelector('.app-card');
+                  var g = 'dvh=' + dvhPx + ' vh=' + vhPx + ' out=' + rc(outEl) + ' cont=' + rc(contEl) + ' top=' + rc(topEl) + ' card=' + rc(cardEl);
+                  if (topEl) {
+                    var tcs = getComputedStyle(topEl);
+                    g += ' topOp=' + tcs.opacity + ' topAn=' + (tcs.animationName === 'none' ? 'none' : tcs.animationName);
+                  }
+                  if (contEl) {
+                    var ccs = getComputedStyle(contEl);
+                    g += ' contH=' + ccs.height + ' contOv=' + ccs.overflowY + ' contDisp=' + ccs.display;
+                  }
+                  var ex = Math.round((window.innerWidth || 360) / 2), ey = Math.round((window.innerHeight || 744) * 0.62);
+                  var e1 = document.elementFromPoint(ex, ey);
+                  g += ' efp=' + (e1 ? (e1.tagName.toLowerCase() + '.' + String(e1.className || '').split(' ').slice(0, 2).join('.')) : '-');
+                  if (cardEl) {
+                    var cr = cardEl.getBoundingClientRect();
+                    var ccs2 = getComputedStyle(cardEl);
+                    var inView = cr.width > 20 && cr.height > 20 && cr.bottom > 0 && cr.top < (window.innerHeight || 744) && cr.right > 0 && cr.left < (window.innerWidth || 360);
+                    g += ' cardVis=' + ((inView && ccs2.visibility !== 'hidden' && parseFloat(ccs2.opacity || '1') > 0.05) ? 1 : 0);
+                  }
+                  g += ' scroll=' + Math.round(window.scrollY || 0);
+                  g += ' css=' + (document.getElementById('casapilot-style') ? 1 : 0);
+                  g += ' fix=' + (window.__casapilotEnforceCount || 0);
+                  geoText = g;
+                } catch (_) {}
                 return JSON.stringify({
                   url: location.href,
                   hash: location.hash || '',
@@ -1619,7 +1770,9 @@ class BrowserController(private val activity: MainActivity) {
                   hasLoginPanel: !!lp,
                   readyState: document.readyState || '',
                   homeCards: cards,
-                  lastError: window.__casapilotLastError || ''
+                  lastError: window.__casapilotLastError || '',
+                  dvhPx: dvhPx,
+                  geoText: geoText
                 });
               } catch (e) {
                 return JSON.stringify({error: '' + e});

@@ -1407,6 +1407,7 @@ private fun DrawerContent(
 
     LaunchedEffect(controller.drawerOpen, active?.id, probeTick) {
         if (controller.drawerOpen && active != null) {
+            controller.refreshDiagnostics()
             checking = true
             probeState = null
             val result = probeServer(active.url)
