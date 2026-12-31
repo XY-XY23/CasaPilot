@@ -77,9 +77,11 @@ data class PageProbe(
 
     /** Wallpaper-only shell has no text, no visible inputs and no buttons. */
     val hasUsableContent: Boolean
-        get() = looksLikeLogin ||
-            (textLen >= 6 && appHeight >= 80) ||
-            (hasVisibleInput && hasVisibleButton)
+        get() = appHeight >= 40 && (
+            looksLikeLogin ||
+                (textLen >= 6 && appHeight >= 80) ||
+                (hasVisibleInput && hasVisibleButton)
+            )
 
     val looksLikeDashboard: Boolean
         get() = !looksLikeLogin && textLen >= 12 && appHeight >= 120
@@ -1090,9 +1092,18 @@ class BrowserController(private val activity: MainActivity) {
                 if (!h || h < 1) return;
                 var unit = (h * 0.01) + 'px';
                 root.style.setProperty('--casapilot-vh', unit);
+                root.style.setProperty('--casapilot-app-height', h + 'px');
                 root.style.setProperty('--app-height', h + 'px');
                 var app = document.getElementById('app');
-                if (app) app.style.setProperty('--vh', unit);
+                if (app) {
+                  app.style.setProperty('--vh', unit);
+                  // CasaOS's scoped CSS sets `#app { height: 100dvh }`. Some Android
+                  // WebViews (especially inside Compose AndroidView) resolve 100dvh to
+                  // 0px, which clips the whole dashboard while the DOM is fully rendered.
+                  // Force the real viewport height with an inline !important override.
+                  app.style.setProperty('height', h + 'px', 'important');
+                  app.style.setProperty('min-height', h + 'px', 'important');
+                }
               };
               if (!window.__casapilotResizeBound) {
                 window.__casapilotResizeBound = true;
@@ -1131,7 +1142,7 @@ class BrowserController(private val activity: MainActivity) {
               if (!document.getElementById('casapilot-style')) {
                 var style = document.createElement('style');
                 style.id = 'casapilot-style';
-                style.textContent = 'html,body{box-sizing:border-box;}#app{--vh:var(--casapilot-vh,1vh) !important;}';
+                style.textContent = 'html,body{box-sizing:border-box;height:100% !important;min-height:100% !important;margin:0;}#app{--vh:var(--casapilot-vh,1vh) !important;height:var(--casapilot-app-height,100vh) !important;min-height:var(--casapilot-app-height,100vh) !important;width:100vw !important;}';
                 (document.head || root).appendChild(style);
               }
               window.__casapilotSyncViewport();
