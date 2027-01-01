@@ -371,6 +371,7 @@ class BrowserController(private val activity: MainActivity) {
                 // the fixed header — that was the black screen when opening Emby (v1.8.0).
                 if (isSameServerDocument(url)) {
                     injectBootstrap()
+                    injectOwnPageViewportUnitFix()
                     val stage = pendingWatchdogStage
                     if (stage != null) {
                         pendingWatchdogStage = null
@@ -1500,8 +1501,26 @@ class BrowserController(private val activity: MainActivity) {
      *      picked up through a MutationObserver and the 1s tick.
      */
     private fun injectThirdPartyViewportFix() {
+        injectViewportUnitFix(fixRoot = true)
+    }
+
+    /**
+     * CasaOS's own pages need the stylesheet half of the same fix (fixRoot = false: the
+     * bootstrap already owns the html/body/#app geometry, so the root-height/body block is
+     * skipped). Bulma/Buefy rules such as
+     * `.dropdown.is-mobile-modal > .dropdown-menu{max-height:calc(-120px + 100vh)}` collapse
+     * to 0 height while viewport-height units are dead; that is why the dashboard's top-bar
+     * dropdowns (account / system settings) only showed a full-screen dim backdrop with
+     * nothing inside it (v1.8.2).
+     */
+    private fun injectOwnPageViewportUnitFix() {
+        injectViewportUnitFix(fixRoot = false)
+    }
+
+    private fun injectViewportUnitFix(fixRoot: Boolean) {
         val js = """
             (function(){
+              var FIX_ROOT = $fixRoot;
               var root = document.documentElement;
               if (!root) return;
               var seenSheets = window.__casapilotSeenSheets || (window.__casapilotSeenSheets = new WeakSet());
@@ -1588,17 +1607,19 @@ class BrowserController(private val activity: MainActivity) {
                   if (h < 1) return;
                   root.style.setProperty('--casapilot-vh', (h / 100) + 'px');
                   root.style.setProperty('--casapilot-vmin', (Math.min(w || h, h) / 100) + 'px');
-                  var body = document.body;
-                  if (body) {
-                    var px = h + 'px';
-                    if (root.style.getPropertyValue('height') !== px || root.style.getPropertyPriority('height') !== 'important') {
-                      root.style.setProperty('height', px, 'important');
-                    }
-                    if (getComputedStyle(body).position === 'static') {
-                      body.style.setProperty('position', 'relative');
-                    }
-                    if (body.style.getPropertyValue('min-height') !== px) {
-                      body.style.setProperty('min-height', px);
+                  if (FIX_ROOT) {
+                    var body = document.body;
+                    if (body) {
+                      var px = h + 'px';
+                      if (root.style.getPropertyValue('height') !== px || root.style.getPropertyPriority('height') !== 'important') {
+                        root.style.setProperty('height', px, 'important');
+                      }
+                      if (getComputedStyle(body).position === 'static') {
+                        body.style.setProperty('position', 'relative');
+                      }
+                      if (body.style.getPropertyValue('min-height') !== px) {
+                        body.style.setProperty('min-height', px);
+                      }
                     }
                   }
                   scanSheets();
@@ -1831,7 +1852,7 @@ class BrowserController(private val activity: MainActivity) {
               if (!document.getElementById('casapilot-style')) {
                 var style = document.createElement('style');
                 style.id = 'casapilot-style';
-                style.textContent = 'html,body{box-sizing:border-box;margin:0 !important;padding:0 !important;height:auto !important;min-height:0 !important;overflow:visible !important;}#app{--vh:var(--casapilot-vh,1vh) !important;height:var(--casapilot-app-height,100vh) !important;min-height:var(--casapilot-app-height,100vh) !important;width:100vw !important;position:relative !important;isolation:isolate !important;z-index:0 !important;background-size:cover !important;background-position:center center !important;background-repeat:no-repeat !important;}#app #background{display:none !important;}#app .out-container{position:relative !important;z-index:1 !important;}#app .out-container > .top-bar{animation:none !important;opacity:1 !important;transform:none !important;visibility:visible !important;}#app .out-container > .contents{height:calc(var(--casapilot-app-height,100vh) - 44px) !important;max-height:calc(var(--casapilot-app-height,100vh) - 44px) !important;opacity:1 !important;visibility:visible !important;}';
+                style.textContent = 'html,body{box-sizing:border-box;margin:0 !important;padding:0 !important;height:auto !important;min-height:0 !important;overflow:visible !important;}#app{--vh:var(--casapilot-vh,1vh) !important;height:var(--casapilot-app-height,100vh) !important;min-height:var(--casapilot-app-height,100vh) !important;width:100vw !important;position:relative !important;isolation:isolate !important;z-index:0 !important;background-size:cover !important;background-position:center center !important;background-repeat:no-repeat !important;}#app #background{display:none !important;}#app .out-container{position:relative !important;z-index:1 !important;}#app .out-container > .top-bar{animation:none !important;opacity:1 !important;transform:none !important;visibility:visible !important;}#app .out-container > .contents{height:calc(var(--casapilot-app-height,100vh) - 44px) !important;max-height:calc(var(--casapilot-app-height,100vh) - 44px) !important;opacity:1 !important;visibility:visible !important;}body > div[style*="position: absolute"][style*="width: 100%"]{pointer-events:none !important;}body > div[style*="position: absolute"][style*="width: 100%"] > div > .dropdown{pointer-events:auto !important;}@media (max-width: 480px){#terminal .card .card-content{width:auto !important;max-width:100% !important;}}';
                 (document.head || root).appendChild(style);
               }
               window.__casapilotEnforceLayout();

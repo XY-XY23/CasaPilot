@@ -25,7 +25,7 @@ sealed class LoginOutcome {
 
 object CasaOsAuth {
 
-    private const val USER_AGENT = "CasaPilot/1.8.1"
+    private const val USER_AGENT = "CasaPilot/1.8.2"
 
     /**
      * Fetches GET /v1/users/status through the native HTTP stack so WebView's router guard
