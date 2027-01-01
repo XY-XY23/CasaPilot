@@ -1,5 +1,6 @@
-package io.github.yourname.casapilot.data
+package io.github.xyxy23.casapilot.data
 
+import io.github.xyxy23.casapilot.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -25,7 +26,7 @@ sealed class LoginOutcome {
 
 object CasaOsAuth {
 
-    private const val USER_AGENT = "CasaPilot/1.8.2"
+    private val USER_AGENT = "CasaPilot/${BuildConfig.VERSION_NAME}"
 
     /**
      * Fetches GET /v1/users/status through the native HTTP stack so WebView's router guard

@@ -44,7 +44,6 @@
     <string name="status_checking">Checking…</string>
     <string name="connection_ok">Connected · %1$d ms</string>
     <string name="connection_failed">Failed: %1$s</string>
-    <string name="connection_testing">Testing connection…</string>
     <string name="servers_section">Servers</string>
     <string name="current_badge">Current</string>
     <string name="default_badge">Default</string>
@@ -58,7 +57,7 @@
     <string name="hide_handle_desc">Hides and disables the edge handle and swipe strip. Press Back twice quickly to open the control center.</string>
     <string name="about_section">About</string>
     <string name="about_text">CasaPilot is an open-source, minimal CasaOS WebView shell.\nBuilt with Kotlin and Jetpack Compose Material 3.\nLicensed under the MIT License.</string>
-    <string name="open_source_license">Open source · MIT License · v1.8.2</string>
+    <string name="open_source_license">Open source · MIT License</string>
     <string name="toast_cache_cleared">WebView cache cleared</string>
     <string name="toast_ua_desktop">Switched to desktop User-Agent</string>
     <string name="toast_ua_mobile">Switched to mobile User-Agent</string>
@@ -66,7 +65,6 @@
     <string name="toast_server_saved">Server saved</string>
     <string name="toast_server_saved_auto_login">Server saved, signing in…</string>
     <string name="toast_two_factor_required">Two-factor authentication is enabled. Enter the code on the login page.</string>
-    <string name="back_again_to_exit">Press back again to exit</string>
     <string name="back_again_for_console">Press Back again to open the control center</string>
     <string name="toast_server_test_ok">%1$s: online, %2$d ms</string>
     <string name="toast_server_test_failed">%1$s: %2$s</string>

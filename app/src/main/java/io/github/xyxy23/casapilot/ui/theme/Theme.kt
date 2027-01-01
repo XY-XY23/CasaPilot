@@ -1,4 +1,4 @@
-package io.github.yourname.casapilot.ui.theme
+package io.github.xyxy23.casapilot.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape

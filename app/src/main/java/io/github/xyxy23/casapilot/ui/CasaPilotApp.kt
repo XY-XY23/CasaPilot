@@ -1,8 +1,7 @@
 @file:OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 
-package io.github.yourname.casapilot.ui
+package io.github.xyxy23.casapilot.ui
 
-import android.view.MotionEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -108,7 +107,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -124,17 +122,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import io.github.yourname.casapilot.BuildConfig
-import io.github.yourname.casapilot.R
-import io.github.yourname.casapilot.browser.BrowserController
-import io.github.yourname.casapilot.browser.PageError
-import io.github.yourname.casapilot.data.ProbeResult
-import io.github.yourname.casapilot.data.ServerConfig
-import io.github.yourname.casapilot.data.normalizeServerUrl
-import io.github.yourname.casapilot.data.probeServer
+import io.github.xyxy23.casapilot.BuildConfig
+import io.github.xyxy23.casapilot.R
+import io.github.xyxy23.casapilot.browser.BrowserController
+import io.github.xyxy23.casapilot.browser.PageError
+import io.github.xyxy23.casapilot.data.ProbeResult
+import io.github.xyxy23.casapilot.data.ServerConfig
+import io.github.xyxy23.casapilot.data.normalizeServerUrl
+import io.github.xyxy23.casapilot.data.probeServer
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 @Composable
 fun CasaPilotApp(controller: BrowserController) {

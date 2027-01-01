@@ -1,4 +1,4 @@
-package io.github.yourname.casapilot.data
+package io.github.xyxy23.casapilot.data
 
 import android.content.Context
 import org.json.JSONArray

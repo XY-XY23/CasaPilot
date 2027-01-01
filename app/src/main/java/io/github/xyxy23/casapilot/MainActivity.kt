@@ -1,4 +1,4 @@
-package io.github.yourname.casapilot
+package io.github.xyxy23.casapilot
 
 import android.content.Context
 import android.content.Intent
@@ -21,9 +21,9 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import io.github.yourname.casapilot.browser.BrowserController
-import io.github.yourname.casapilot.ui.CasaPilotApp
-import io.github.yourname.casapilot.ui.theme.CasaPilotTheme
+import io.github.xyxy23.casapilot.browser.BrowserController
+import io.github.xyxy23.casapilot.ui.CasaPilotApp
+import io.github.xyxy23.casapilot.ui.theme.CasaPilotTheme
 import kotlin.math.abs
 
 class MainActivity : ComponentActivity() {

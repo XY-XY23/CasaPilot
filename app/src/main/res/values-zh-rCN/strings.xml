@@ -44,7 +44,6 @@
     <string name="status_checking">检测中…</string>
     <string name="connection_ok">连接成功 · %1$d ms</string>
     <string name="connection_failed">连接失败：%1$s</string>
-    <string name="connection_testing">正在测试连接…</string>
     <string name="servers_section">服务器列表</string>
     <string name="current_badge">当前</string>
     <string name="default_badge">默认</string>
@@ -58,7 +57,7 @@
     <string name="hide_handle_desc">开启后把手与边缘滑动条完全不可见且不响应触摸；仍可连续按两次系统返回键呼出控制台。</string>
     <string name="about_section">关于</string>
     <string name="about_text">CasaPilot 是一个开源、极简的 CasaOS WebView 封装应用。\n基于 Kotlin 与 Jetpack Compose Material 3 构建。\n采用 MIT 开源许可证。</string>
-    <string name="open_source_license">开源 · MIT License · v1.8.2</string>
+    <string name="open_source_license">开源 · MIT License</string>
     <string name="toast_cache_cleared">已清除 WebView 缓存</string>
     <string name="toast_ua_desktop">已切换为桌面 User-Agent</string>
     <string name="toast_ua_mobile">已切换为移动 User-Agent</string>
@@ -66,7 +65,6 @@
     <string name="toast_server_saved">服务器已保存</string>
     <string name="toast_server_saved_auto_login">服务器已保存，正在自动登录…</string>
     <string name="toast_two_factor_required">该账号开启了两步验证，请在登录页输入验证码</string>
-    <string name="back_again_to_exit">再按一次退出</string>
     <string name="back_again_for_console">再按一次打开控制台</string>
     <string name="toast_server_test_ok">%1$s：在线，%2$d ms</string>
     <string name="toast_server_test_failed">%1$s：%2$s</string>

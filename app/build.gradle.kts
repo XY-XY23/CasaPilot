@@ -4,35 +4,51 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Release signing is injected from the environment (GitHub Actions secrets) so that no
+// keystore or password ever lives in the public repository:
+//   CASAPILOT_KEYSTORE  absolute path of the decoded keystore file
+//   KEYSTORE_PASSWORD   keystore password
+//   KEY_ALIAS           key alias
+//   KEY_PASSWORD        key password
+// Without CASAPILOT_KEYSTORE the release build falls back to the debug signing key so
+// that local and fork builds still produce an installable APK.
+val releaseKeystoreFile: File? = System.getenv("CASAPILOT_KEYSTORE")
+    ?.takeIf { it.isNotBlank() }
+    ?.let { File(it) }
+    ?.takeIf { it.isFile }
+
 android {
-    namespace = "io.github.yourname.casapilot"
+    namespace = "io.github.xyxy23.casapilot"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "io.github.yourname.casapilot"
+        applicationId = "io.github.xyxy23.casapilot"
         minSdk = 29
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.8.2"
+        versionCode = 1
+        versionName = "1.0.0"
     }
 
     signingConfigs {
-        create("casapilot") {
-            storeFile = file("casapilot-signing.p12")
-            storePassword = "casapilot"
-            keyAlias = "casapilot"
-            keyPassword = "casapilot"
-            storeType = "PKCS12"
+        if (releaseKeystoreFile != null) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+                storeType = if (releaseKeystoreFile.name.endsWith(".jks")) "JKS" else "PKCS12"
+            }
         }
     }
 
     buildTypes {
-        debug {
-            signingConfig = signingConfigs.getByName("casapilot")
-        }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("casapilot")
+            signingConfig = if (releaseKeystoreFile != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

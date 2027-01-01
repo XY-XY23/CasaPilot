@@ -1,6 +1,7 @@
-package io.github.yourname.casapilot.data
+package io.github.xyxy23.casapilot.data
 
 import android.os.SystemClock
+import io.github.xyxy23.casapilot.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -23,7 +24,7 @@ suspend fun probeServer(url: String): ProbeResult = withContext(Dispatchers.IO) 
         connection.readTimeout = 4000
         connection.instanceFollowRedirects = false
         connection.requestMethod = "GET"
-        connection.setRequestProperty("User-Agent", "CasaPilot/1.0")
+        connection.setRequestProperty("User-Agent", "CasaPilot/${BuildConfig.VERSION_NAME}")
         connection.setRequestProperty("Accept", "*/*")
         val code = connection.responseCode
         val latency = SystemClock.elapsedRealtime() - start

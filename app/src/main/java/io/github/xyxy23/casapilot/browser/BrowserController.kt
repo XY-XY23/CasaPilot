@@ -1,4 +1,4 @@
-package io.github.yourname.casapilot.browser
+package io.github.xyxy23.casapilot.browser
 
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -32,15 +32,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
-import io.github.yourname.casapilot.BuildConfig
-import io.github.yourname.casapilot.MainActivity
-import io.github.yourname.casapilot.R
-import io.github.yourname.casapilot.data.CasaOsAuth
-import io.github.yourname.casapilot.data.CasaOsSession
-import io.github.yourname.casapilot.data.LoginOutcome
-import io.github.yourname.casapilot.data.ServerConfig
-import io.github.yourname.casapilot.data.ServerStore
-import io.github.yourname.casapilot.data.defaultServerName
+import io.github.xyxy23.casapilot.BuildConfig
+import io.github.xyxy23.casapilot.MainActivity
+import io.github.xyxy23.casapilot.R
+import io.github.xyxy23.casapilot.data.CasaOsAuth
+import io.github.xyxy23.casapilot.data.CasaOsSession
+import io.github.xyxy23.casapilot.data.LoginOutcome
+import io.github.xyxy23.casapilot.data.ServerConfig
+import io.github.xyxy23.casapilot.data.ServerStore
+import io.github.xyxy23.casapilot.data.defaultServerName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -368,7 +368,7 @@ class BrowserController(private val activity: MainActivity) {
                 // are ordinary websites that rely on standard viewport sizing; forcing
                 // `html,body{height:auto!important}` there collapses <body> to 0px (all of
                 // its children are absolutely positioned) and clips their whole UI behind
-                // the fixed header — that was the black screen when opening Emby (v1.8.0).
+                // the fixed header.
                 if (isSameServerDocument(url)) {
                     injectBootstrap()
                     injectOwnPageViewportUnitFix()
@@ -1304,7 +1304,7 @@ class BrowserController(private val activity: MainActivity) {
         }
         // Third-party app page (Emby, etc.) opened from a dashboard card: return to the
         // CasaOS page that is still alive in WebView history instead of reloading the
-        // dashboard (a reload always re-ran the native auto-login, v1.8.0).
+        // dashboard (a reload would force the native auto-login again).
         val list = try {
             webView.copyBackForwardList()
         } catch (_: Exception) {
@@ -1511,7 +1511,7 @@ class BrowserController(private val activity: MainActivity) {
      * `.dropdown.is-mobile-modal > .dropdown-menu{max-height:calc(-120px + 100vh)}` collapse
      * to 0 height while viewport-height units are dead; that is why the dashboard's top-bar
      * dropdowns (account / system settings) only showed a full-screen dim backdrop with
-     * nothing inside it (v1.8.2).
+     * nothing inside it.
      */
     private fun injectOwnPageViewportUnitFix() {
         injectViewportUnitFix(fixRoot = false)
@@ -1712,13 +1712,12 @@ class BrowserController(private val activity: MainActivity) {
               // enough on the phone, so this also kills the top bar's fadeInDown intro
               // animation (with animation-fill-mode:both, a stalled animation clock leaves
               // the white top bar at opacity 0 forever).
-              // Root cause found on the real device (vivo V2403A, Android 16, WebView 159):
+              // Root cause found on a real device (vivo V2403A, Android 16, WebView 159):
               // the initial containing block reports 0 height there, so `100vh`/`100dvh`
               // and `height:100%` on html/body all resolve to 0px. Setting `html,body
               // {height:100%; overflow:hidden}` therefore clipped the whole document to a
-              // 0px-tall viewport (only position:fixed layers escaped), which is why the
-              // phone showed nothing but the wallpaper from v1.1 to v1.4 and a blank
-              // white page in v1.5. Never constrain html/body height or overflow here —
+              // 0px-tall viewport (only position:fixed layers escaped), leaving nothing but
+              // the wallpaper visible. Never constrain html/body height or overflow here —
               // let them size to their content and keep every size in px below.
               window.__casapilotEnforceLayout = function(){
                 try {
