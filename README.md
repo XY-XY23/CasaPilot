@@ -51,27 +51,17 @@ CasaPilot 是一个**非官方**、开源的 CasaOS 移动端外壳：它把 Cas
 
 ## 截图展示
 
-> 🖼️ **真机截图待补充** —— 仓库目前还没有提交截图，以下为占位说明。补图方式见 [docs/screenshots/README.md](docs/screenshots/README.md)。
+以下均为 Android 真机实拍（截图中的服务器地址与登录用户名已打码）：
 
-| 首页（全屏沉浸） | 侧滑控制台 | 服务器编辑 |
-| --- | --- | --- |
-| `docs/screenshots/1_home.png`<br>_待补充 · 真机截图_ | `docs/screenshots/2_sidebar.png`<br>_待补充 · 真机截图_ | `docs/screenshots/3_server_edit.png`<br>_待补充 · 真机截图_ |
-
-| HTML5 视频全屏 | 原生错误页 / 诊断 |
+| 首页（全屏沉浸） | 侧滑控制台 |
 | --- | --- |
-| `docs/screenshots/4_fullscreen.png`<br>_待补充 · 真机截图_ | `docs/screenshots/5_error.png`<br>_待补充 · 真机截图_ |
+| ![首页](docs/screenshots/1_home.png) | ![控制台](docs/screenshots/2_sidebar.png) |
 
-<!--
-截图就位后（把 5 张 png 放进 docs/screenshots/），把上面两个占位表格删掉，取消下面这段注释：
-
-| 首页 | 控制台 | 服务器编辑 |
-| --- | --- | --- |
-| ![首页](docs/screenshots/1_home.png) | ![控制台](docs/screenshots/2_sidebar.png) | ![服务器编辑](docs/screenshots/3_server_edit.png) |
-
-| HTML5 视频全屏 | 错误页 |
+| 服务器配置（添加 / 编辑表单） | 应用内视频播放（Emby） |
 | --- | --- |
-| ![视频全屏](docs/screenshots/4_fullscreen.png) | ![错误页](docs/screenshots/5_error.png) |
--->
+| ![服务器配置](docs/screenshots/3_server_edit.png) | ![Emby 播放](docs/screenshots/4_fullscreen.png) |
+
+> `docs/screenshots/5_error.png`（原生错误页：断网或地址填错时由 App 接管显示，而不是白屏）暂未补拍，补图方式见 [docs/screenshots/README.md](docs/screenshots/README.md)。
 
 Social Preview 封面（1280×640）：[`docs/social-preview.png`](docs/social-preview.png)（矢量源文件 [`docs/social-preview.svg`](docs/social-preview.svg)）。
 

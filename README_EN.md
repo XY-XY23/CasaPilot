@@ -46,8 +46,17 @@ Go to **[GitHub Releases (latest)](https://github.com/XY-XY23/CasaPilot/releases
 
 ## Screenshots
 
-> 🖼️ **Real-device screenshots coming soon** — no screenshots are committed yet. See [docs/screenshots/README.md](docs/screenshots/README.md) for the exact files to add:
-`1_home.png`, `2_sidebar.png`, `3_server_edit.png`, `4_fullscreen.png`, `5_error.png`.
+All photos below are captured on a real Android device (server address and login name are redacted in the screenshots):
+
+| Home (immersive full-screen) | Slide-in control console |
+| --- | --- |
+| ![Home](docs/screenshots/1_home.png) | ![Control console](docs/screenshots/2_sidebar.png) |
+
+| Server setup (add / edit form) | In-app video playback (Emby) |
+| --- | --- |
+| ![Server setup](docs/screenshots/3_server_edit.png) | ![Emby player](docs/screenshots/4_fullscreen.png) |
+
+> `docs/screenshots/5_error.png` (the native error overlay shown instead of a white screen when the network is down or the address is wrong) is still to be captured — see [docs/screenshots/README.md](docs/screenshots/README.md).
 
 Social preview cover (1280×640): [`docs/social-preview.png`](docs/social-preview.png) (vector source: [`docs/social-preview.svg`](docs/social-preview.svg)).
 
